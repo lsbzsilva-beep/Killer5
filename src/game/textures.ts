@@ -33,6 +33,11 @@ export interface SanatoriumTextures {
   stoneBrickNormal: THREE.CanvasTexture;
   barkMap: THREE.CanvasTexture;
   signageMap: THREE.CanvasTexture;
+  exitSignMap: THREE.CanvasTexture;
+  trainLiveryMap: THREE.CanvasTexture;
+  metroRouteMap: THREE.CanvasTexture;
+  ticketScreenMap: THREE.CanvasTexture;
+  hazardTapeMap: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -116,14 +121,14 @@ function finalizeTexture(
 }
 
 export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): SanatoriumTextures {
-  const aniso = renderer.capabilities.getMaxAnisotropy();
+  const aniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
   const created: THREE.Texture[] = [];
   const reg = <T extends THREE.Texture>(t: T): T => {
     created.push(t);
     return t;
   };
 
-  // 1. WALL TEXTURE SET (512x512): Riveted submerged steel bulkheads + hazard stripe dado + salt/rust corrosion
+  // 1. WALL TEXTURE SET (512x512): Cracked & chipped ceramic subway tiles + emerald/ochre mosaic band + rust/seepage streaks
   const W = 512;
   const wallCanvas = document.createElement('canvas');
   wallCanvas.width = W;
@@ -137,95 +142,132 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
   const wrImg = wrCtx.createImageData(W, W);
   const wallHeight = new Float32Array(W * W);
 
-  const dadoY = Math.floor(W * 0.62);
+  const friezeTop = 74;
+  const bandTop = 102;
+  const bandBot = 148;
+  const baseTop = 416;
 
   for (let y = 0; y < W; y++) {
     for (let x = 0; x < W; x++) {
       const idx = (y * W + x) * 4;
       const n1 = fbm(x * 0.032, y * 0.032, 11);
-      const n2 = fbm(x * 0.14, y * 0.14, 29);
-      const streak = fbm(x * 0.075, y * 0.011, 41);
-      const rust = fbm(x * 0.025, y * 0.025, 67);
+      const n2 = fbm(x * 0.16, y * 0.16, 29);
+      const speckle = seededNoise(x, y, 53) * 14 - 7;
+      const streak = fbm(x * 0.088, y * 0.01, 41);
+      const rustRun = fbm(x * 0.06, y * 0.015, 79);
+      const mildew = fbm(x * 0.025, y * 0.025, 67);
 
-      // Steel panel grid (4 columns x 2 upper tiers + lower hull plate)
-      const panelU = (x % 128) / 128;
-      const panelV = y < dadoY ? (y % 156) / 156 : ((y - dadoY) % 192) / 192;
-      const weldSeam = panelU < 0.032 || panelU > 0.968 || panelV < 0.035 || panelV > 0.965;
+      let lum = 152 + (n1 - 0.5) * 34;
+      let h = 0.6;
+      let rough = 120;
+      let rTint = 0.96;
+      let gTint = 0.96;
+      let bTint = 0.92;
 
-      let lum = 136 + (n1 - 0.5) * 44 + (n2 - 0.5) * 24;
-      let h = 0.58 + (n2 - 0.5) * 0.08;
-      let rough = 128 + (n1 - 0.5) * 48;
-      let rTint = 0.92;
-      let gTint = 0.95;
-      let bTint = 0.98;
-
-      if (weldSeam) {
-        lum = 34 + (n2 - 0.5) * 14;
-        h = 0.14;
-        rough = 235;
-      }
-
-      // Rivet heads along panel margins
-      const rx = x % 128;
-      const ry = y < dadoY ? y % 156 : (y - dadoY) % 192;
-      const nearMarginX = Math.abs(rx - 12) < 4 || Math.abs(rx - 116) < 4;
-      const nearMarginY = Math.abs(ry - 14) < 4 || (y < dadoY ? Math.abs(ry - 142) < 4 : Math.abs(ry - 178) < 4);
-      const rivetSpacingY = y % 32;
-      if (!weldSeam && ((nearMarginX && Math.abs(rivetSpacingY - 16) < 3.5) || (nearMarginY && Math.abs((x % 32) - 16) < 3.5))) {
-        lum += 48;
-        h = 0.88;
-        rough = 90;
-      }
-
-      // Industrial black/amber hazard stripe dado band
-      if (y >= dadoY - 16 && y <= dadoY + 16) {
-        const stripe = Math.floor((x + y) / 28) % 2 === 0;
-        const border = y < dadoY - 12 || y > dadoY + 12;
-        if (border) {
-          lum = 28;
-          h = 0.72;
-          rough = 180;
-        } else if (stripe) {
-          lum = 196 + (n2 - 0.5) * 24;
-          rTint = 1.05;
-          gTint = 0.82;
-          bTint = 0.28;
-          h = 0.66;
-          rough = 155;
+      if (y < friezeTop) {
+        // Soot-stained concrete upper cornice & ceiling seam with expansion joints
+        const seam = x % 128 < 4;
+        lum = (seam ? 36 : 74) + (n1 - 0.5) * 34 + (n2 - 0.5) * 24 + speckle * 0.6;
+        h = seam ? 0.2 : 0.44 + (n2 - 0.5) * 0.16;
+        rough = 218;
+        rTint = 0.88;
+        gTint = 0.9;
+        bTint = 0.92;
+      } else if (y >= bandTop && y <= bandBot) {
+        // Classic colored metro tile trim band (aged teal-slate & ochre accent border)
+        const mosaicX = (x % 32) / 32;
+        const mosaicY = ((y - bandTop) % 22) / 22;
+        const grout = mosaicX < 0.08 || mosaicX > 0.92 || mosaicY < 0.09 || mosaicY > 0.91;
+        const borderTrim = y < bandTop + 7 || y > bandBot - 7;
+        if (grout) {
+          lum = 36 + (n2 - 0.5) * 12;
+          h = 0.18;
+          rough = 232;
+        } else if (borderTrim) {
+          lum = 132 + (n2 - 0.5) * 26 + speckle * 0.4;
+          rTint = 0.98;
+          gTint = 0.78;
+          bTint = 0.34;
+          h = 0.74;
+          rough = 68;
         } else {
-          lum = 30 + (n2 - 0.5) * 14;
-          h = 0.62;
-          rough = 200;
+          lum = 92 + (n1 - 0.5) * 28 + speckle * 0.5;
+          rTint = 0.32;
+          gTint = 0.64;
+          bTint = 0.58;
+          h = 0.68;
+          rough = 64;
+        }
+      } else if (y > baseTop) {
+        // Wet scuffed concrete lower wainscot & flooded waterline stains
+        const botFrac = (y - baseTop) / (W - baseTop);
+        const waterline = Math.abs(y - 454) < 5;
+        lum = 84 - botFrac * 36 + (n1 - 0.5) * 34 + (n2 - 0.5) * 22 + speckle - (waterline ? 20 : 0);
+        h = 0.5 + (n2 - 0.5) * 0.18;
+        rough = Math.max(32, 195 - botFrac * 125);
+        rTint = 0.85;
+        gTint = 0.88;
+        bTint = 0.88;
+      } else {
+        // Subway rectangular ceramic brick-bond tiles (64x32) with occasional chipped mortar patches
+        const tileRow = Math.floor(y / 32);
+        const xOff = x + (tileRow % 2) * 32;
+        const tileCol = Math.floor(xOff / 64);
+        const ux = (xOff % 64) / 64;
+        const uy = (y % 32) / 32;
+        const grout = ux < 0.055 || ux > 0.945 || uy < 0.085 || uy > 0.915;
+        const tileSeed = seededNoise(tileCol, tileRow, 93);
+        const tileJitter = (tileSeed - 0.5) * 22;
+        const missingTile = tileSeed > 0.915 && n2 > 0.32;
+
+        if (grout) {
+          lum = 38 + (n2 - 0.5) * 16;
+          h = 0.14;
+          rough = 236;
+        } else if (missingTile) {
+          // Exposed rough gray concrete mortar backing where ceramic tile broke off
+          lum = 76 + (n2 - 0.5) * 34 + speckle;
+          h = 0.22 + (n2 - 0.5) * 0.1;
+          rough = 228;
+          rTint = 0.88;
+          gTint = 0.88;
+          bTint = 0.86;
+        } else {
+          const bevel = Math.min(Math.min(ux - 0.055, 0.945 - ux) * 10, Math.min(uy - 0.085, 0.915 - uy) * 6, 1);
+          const crack = Math.abs(fbm(x * 0.085, y * 0.085, 121) - 0.5) < 0.015 && n1 > 0.48;
+          lum = 178 + tileJitter + (n1 - 0.5) * 28 + bevel * 16 + speckle * 0.35 - (crack ? 72 : 0);
+          h = crack ? 0.22 : 0.68 + bevel * 0.18 + (n2 - 0.5) * 0.05;
+          rough = crack ? 215 : 46 + (n1 - 0.5) * 44; // Glossy glazed subway ceramic
+          rTint = 0.98;
+          gTint = 0.96;
+          bTint = 0.91;
         }
       }
 
-      // Top ceiling drip grime & lower submerged waterline corrosion
-      if (y < 48) {
-        const topFrac = 1 - y / 48;
-        lum -= topFrac * 68;
-      }
-      if (y > W - 78) {
-        const subFrac = (y - (W - 78)) / 78;
-        lum -= subFrac * 64;
-        rough -= subFrac * 65; // wet slick steel near flooded floor
-        rTint *= 0.88 + subFrac * 0.16;
-        gTint *= 0.94;
-        bTint *= 0.92;
-      }
-
-      // Vertical brine/rust streaks
-      if (streak > 0.62) {
-        const damp = Math.min(1, (streak - 0.62) * 2.8);
+      // Damp vertical water seepage & rust streaks from tunnel ceiling
+      if (streak > 0.56) {
+        const damp = Math.min(1, (streak - 0.56) * 2.7);
         lum -= damp * 54;
-        rough -= damp * 55;
+        rough = Math.max(26, rough - damp * 42);
+        rTint *= 0.88;
+        gTint *= 0.9;
+        bTint *= 0.85;
       }
-      if (rust > 0.63 && !weldSeam) {
-        const rAmt = Math.min(1, (rust - 0.63) * 2.9);
-        lum -= rAmt * 48;
-        rough += rAmt * 78;
-        rTint = 1.06;
-        gTint = 0.72;
-        bTint = 0.54;
+      if (rustRun > 0.64) {
+        const rustAmt = Math.min(1, (rustRun - 0.64) * 2.8);
+        lum -= rustAmt * 42;
+        rough += rustAmt * 48;
+        rTint *= 1.06;
+        gTint *= 0.78;
+        bTint *= 0.64;
+      }
+      if (mildew > 0.62) {
+        const mAmt = Math.min(1, (mildew - 0.62) * 2.5);
+        lum -= mAmt * 42;
+        rough += mAmt * 55;
+        rTint *= 0.9;
+        gTint *= 0.84;
+        bTint *= 0.72;
       }
 
       const cVal = Math.max(0, Math.min(255, Math.round(lum)));
@@ -243,7 +285,7 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
   wrCtx.putImageData(wrImg, 0, 0);
   const wallNormalCanvas = heightToNormalCanvas(wallHeight, W, 3.2);
 
-  // 2. FLOOR TEXTURE SET (512x512): Perforated steel hull grating & diamond tread plate with wet bilge puddles
+  // 2. FLOOR TEXTURE SET (512x512): Metro station concrete slabs + hairline cracks + drainage grates + tactile warning strip
   const floorCanvas = document.createElement('canvas');
   floorCanvas.width = W;
   floorCanvas.height = W;
@@ -256,65 +298,74 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
   const frImg = frCtx.createImageData(W, W);
   const floorHeight = new Float32Array(W * W);
 
-  const fGrid = 4;
   for (let y = 0; y < W; y++) {
     for (let x = 0; x < W; x++) {
       const idx = (y * W + x) * 4;
-      const gx = (x / W) * fGrid;
-      const gy = (y / W) * fGrid;
-      const cx = Math.floor(gx);
-      const cy = Math.floor(gy);
-      const ux = gx - cx;
-      const uy = gy - cy;
-      const isGrate = (cx + cy) % 2 === 0;
       const n1 = fbm(x * 0.028, y * 0.028, 203);
-      const n2 = fbm(x * 0.14, y * 0.14, 211);
+      const n2 = fbm(x * 0.16, y * 0.16, 211);
+      const grit = seededNoise(x, y, 241) * 16 - 8;
       const puddle = fbm(x * 0.018, y * 0.018, 307);
+      const crack = Math.abs(fbm(x * 0.042, y * 0.042, 277) - 0.5) < 0.011 && n1 > 0.44;
 
-      const seam = ux < 0.045 || ux > 0.955 || uy < 0.045 || uy > 0.955;
-      let lum = 108;
-      let h = 0.62;
-      let rough = 148;
+      const ux = (x % 256) / 256;
+      const uy = (y % 256) / 256;
+      const joint = ux < 0.02 || ux > 0.98 || uy < 0.02 || uy > 0.98;
 
-      if (seam) {
+      let lum = 92 + (n1 - 0.5) * 34 + (n2 - 0.5) * 24 + grit - (crack ? 38 : 0);
+      let h = crack ? 0.24 : 0.55 + (n2 - 0.5) * 0.16;
+      let rough = crack ? 225 : 186;
+      let rTint = 0.94;
+      let gTint = 0.95;
+      let bTint = 0.96;
+
+      // Cast-iron recessed subway drain grate in corner quadrant
+      const inDrain = x >= 28 && x <= 104 && y >= 28 && y <= 104;
+      // Weathered yellow platform tactile bump strip near slab border
+      const inTactile = y >= 452 && y <= 496;
+
+      if (joint) {
         lum = 28;
-        h = 0.16;
-        rough = 225;
-      } else if (isGrate) {
-        // Slotted drainage deck grate over dark bilge void
-        const slotX = ((x % 16) / 16);
-        const slotY = ((y % 32) / 32);
-        const isHole = slotX > 0.26 && slotX < 0.74 && slotY > 0.14 && slotY < 0.86;
+        h = 0.14;
+        rough = 238;
+      } else if (inDrain) {
+        const slotX = ((x - 28) % 12) / 12;
+        const slotY = ((y - 28) % 24) / 24;
+        const isHole = slotX > 0.28 && slotX < 0.72 && slotY > 0.15 && slotY < 0.85;
         if (isHole) {
-          lum = 18 + (n2 - 0.5) * 10;
-          h = 0.08;
-          rough = 48; // dark water reflection below grate
+          lum = 14;
+          h = 0.05;
+          rough = 40;
         } else {
-          lum = 134 + (n1 - 0.5) * 38;
-          h = 0.76;
-          rough = 110;
+          lum = 104 + (n1 - 0.5) * 28;
+          h = 0.78;
+          rough = 128;
+          rTint = 0.96;
+          gTint = 0.9;
+          bTint = 0.84;
         }
-      } else {
-        // Diamond tread steel plate
-        const dx = ((x % 16) / 16) - 0.5;
-        const dy = ((y % 16) / 16) - 0.5;
-        const diamond = Math.abs(dx + dy) < 0.14 || Math.abs(dx - dy) < 0.14;
-        lum = (diamond ? 148 : 96) + (n1 - 0.5) * 42 + (n2 - 0.5) * 22;
-        h = diamond ? 0.82 : 0.54;
-        rough = diamond ? 92 : 162;
+      } else if (inTactile) {
+        const bx = ((x % 16) / 16) - 0.5;
+        const by = ((y % 16) / 16) - 0.5;
+        const bump = Math.hypot(bx, by) < 0.28;
+        lum = (bump ? 186 : 150) + (n1 - 0.5) * 28 + grit * 0.5;
+        h = bump ? 0.88 : 0.62;
+        rough = 148;
+        rTint = 1.05;
+        gTint = 0.84;
+        bTint = 0.28;
       }
 
-      if (puddle > 0.53 && !seam) {
-        const wet = Math.min(1, (puddle - 0.53) * 4.2);
-        rough = Math.round(rough * (1 - wet * 0.88));
-        lum -= wet * 24;
+      if (puddle > 0.5 && !joint) {
+        const wet = Math.min(1, (puddle - 0.5) * 4.6);
+        rough = Math.round(rough * (1 - wet * 0.95));
+        lum -= wet * 28;
       }
 
       const cVal = Math.max(0, Math.min(255, Math.round(lum)));
-      const rVal = Math.max(12, Math.min(255, Math.round(rough)));
-      fImg.data[idx] = Math.max(0, Math.round(cVal * 0.88));
-      fImg.data[idx + 1] = Math.max(0, Math.round(cVal * 0.94));
-      fImg.data[idx + 2] = Math.max(0, Math.round(cVal * 0.98));
+      const rVal = Math.max(6, Math.min(255, Math.round(rough)));
+      fImg.data[idx] = Math.min(255, Math.max(0, Math.round(cVal * rTint)));
+      fImg.data[idx + 1] = Math.min(255, Math.max(0, Math.round(cVal * gTint)));
+      fImg.data[idx + 2] = Math.min(255, Math.max(0, Math.round(cVal * bTint)));
       fImg.data[idx + 3] = 255;
       frImg.data[idx] = frImg.data[idx + 1] = frImg.data[idx + 2] = rVal;
       frImg.data[idx + 3] = 255;
@@ -323,9 +374,9 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
   }
   fCtx.putImageData(fImg, 0, 0);
   frCtx.putImageData(frImg, 0, 0);
-  const floorNormalCanvas = heightToNormalCanvas(floorHeight, W, 2.8);
+  const floorNormalCanvas = heightToNormalCanvas(floorHeight, W, 3.0);
 
-  // 3. CEILING TEXTURE SET (256x256): Ribbed submarine pressure-hull plates & conduits
+  // 3. CEILING TEXTURE SET (256x256): Soot-stained concrete metro vault ribs, rust seepage & cable trays
   const C = 256;
   const ceilCanvas = document.createElement('canvas');
   ceilCanvas.width = C;
@@ -336,80 +387,81 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
   for (let y = 0; y < C; y++) {
     for (let x = 0; x < C; x++) {
       const idx = (y * C + x) * 4;
-      const rib = (y % 42) < 6;
-      const conduit = Math.abs((x % 128) - 64) < 5;
+      const rib = (y % 64) < 10;
+      const conduit = Math.abs((x % 128) - 64) < 6;
       const n1 = fbm(x * 0.05, y * 0.05, 409);
       const damp = fbm(x * 0.025, y * 0.025, 433);
-      let lum = 76 + (n1 - 0.5) * 44;
-      let h = 0.48 + (n1 - 0.5) * 0.12;
+      const grit = seededNoise(x, y, 461) * 10 - 5;
+      let lum = 64 + (n1 - 0.5) * 38 + grit;
+      let h = 0.45 + (n1 - 0.5) * 0.16;
       if (rib) {
-        lum = 122 + (n1 - 0.5) * 24;
+        lum = 94 + (n1 - 0.5) * 24;
         h = 0.86;
       } else if (conduit) {
-        lum = 98;
-        h = 0.72;
+        lum = 86 + grit * 0.5;
+        h = 0.74;
       }
-      if (damp < 0.36) lum -= 22;
+      if (damp < 0.36) lum -= 20;
       const cVal = Math.max(0, Math.min(255, Math.round(lum)));
-      cImg.data[idx] = Math.round(cVal * 0.9);
-      cImg.data[idx + 1] = Math.round(cVal * 0.95);
+      cImg.data[idx] = Math.round(cVal * 0.94);
+      cImg.data[idx + 1] = Math.round(cVal * 0.96);
       cImg.data[idx + 2] = cVal;
       cImg.data[idx + 3] = 255;
       ceilHeight[y * C + x] = h;
     }
   }
   cCtx.putImageData(cImg, 0, 0);
-  const ceilNormalCanvas = heightToNormalCanvas(ceilHeight, C, 2.8);
+  const ceilNormalCanvas = heightToNormalCanvas(ceilHeight, C, 2.9);
 
-  // 4. WATERTIGHT SUBMARINE HATCH DOOR TEXTURE (256x512)
+  // 4. METRO STATION STEEL MAINTENANCE / EXIT DOOR TEXTURE (256x512)
   const DW = 256;
   const DH = 512;
   const doorCanvas = document.createElement('canvas');
   doorCanvas.width = DW;
   doorCanvas.height = DH;
   const dCtx = doorCanvas.getContext('2d')!;
-  dCtx.fillStyle = '#48525c';
+  dCtx.fillStyle = '#384644';
   dCtx.fillRect(0, 0, DW, DH);
-  dCtx.strokeStyle = '#181c20';
+  dCtx.strokeStyle = '#181e1d';
   dCtx.lineWidth = 10;
   dCtx.strokeRect(10, 10, DW - 20, DH - 20);
-  // Watertight recessed steel ribs
-  dCtx.strokeStyle = '#252b30';
+  dCtx.strokeStyle = '#252f2d';
   dCtx.lineWidth = 4;
-  dCtx.strokeRect(26, 26, DW - 52, DH - 52);
-  // Porthole viewport frame near top
-  dCtx.fillStyle = '#091014';
-  dCtx.beginPath();
-  dCtx.arc(DW / 2, 128, 42, 0, Math.PI * 2);
-  dCtx.fill();
-  dCtx.strokeStyle = '#9aa8b4';
-  dCtx.lineWidth = 6;
-  dCtx.stroke();
-  for (let bx = DW / 2 - 22; bx <= DW / 2 + 22; bx += 22) {
+  dCtx.strokeRect(24, 24, DW - 48, DH - 48);
+  // Rectangular safety wired glass viewport
+  dCtx.fillStyle = '#10161a';
+  dCtx.fillRect(DW / 2 - 44, 72, 88, 122);
+  dCtx.strokeStyle = '#7c888c';
+  dCtx.lineWidth = 5;
+  dCtx.strokeRect(DW / 2 - 44, 72, 88, 122);
+  dCtx.strokeStyle = 'rgba(180,200,210,0.28)';
+  dCtx.lineWidth = 1.5;
+  for (let gx = DW / 2 - 32; gx < DW / 2 + 40; gx += 18) {
     dCtx.beginPath();
-    dCtx.moveTo(bx, 90);
-    dCtx.lineTo(bx, 166);
+    dCtx.moveTo(gx, 74);
+    dCtx.lineTo(gx, 192);
     dCtx.stroke();
   }
-  // Hatch locking dog-clamps & hazard bar
+  // Caution stripe + SAÍDA stencil plate
   dCtx.fillStyle = '#1b2024';
-  dCtx.fillRect(16, 224, DW - 32, 32);
-  dCtx.fillStyle = '#e5a93c';
-  for (let sx = 24; sx < DW - 32; sx += 28) {
-    dCtx.fillRect(sx, 228, 12, 24);
+  dCtx.fillRect(18, 224, DW - 36, 28);
+  dCtx.fillStyle = '#d99e32';
+  for (let sx = 24; sx < DW - 34; sx += 26) {
+    dCtx.fillRect(sx, 228, 12, 20);
   }
-  dCtx.fillStyle = '#ecebe2';
-  dCtx.fillRect(46, 286, DW - 92, 46);
-  dCtx.fillStyle = '#080808';
+  dCtx.fillStyle = '#111618';
+  dCtx.fillRect(42, 276, DW - 84, 50);
+  dCtx.strokeStyle = '#d4d8d0';
+  dCtx.lineWidth = 2;
+  dCtx.strokeRect(42, 276, DW - 84, 50);
+  dCtx.fillStyle = '#eceee6';
   dCtx.font = 'bold 26px monospace';
   dCtx.textAlign = 'center';
-  dCtx.fillText('SAÍDA', DW / 2, 318);
-  dCtx.fillStyle = '#cfd6dc';
-  for (let ry = 28; ry < DH - 24; ry += 44) {
-    dCtx.beginPath();
-    dCtx.arc(22, ry, 4.5, 0, Math.PI * 2);
-    dCtx.arc(DW - 22, ry, 4.5, 0, Math.PI * 2);
-    dCtx.fill();
+  dCtx.fillText('SAÍDA', DW / 2, 310);
+  // Lower louver vent slats
+  dCtx.fillStyle = '#1c2222';
+  for (let vy = 370; vy < 462; vy += 14) {
+    dCtx.fillRect(48, vy, DW - 96, 6);
   }
 
   const doorHeight = new Float32Array(DW * DH);
@@ -456,7 +508,9 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
       const rust = fbm(x * 0.045, y * 0.045, 523);
       const lum = Math.max(0, Math.min(255, Math.round(138 + (streak - 0.5) * 74 - (rust > 0.6 ? 58 : 0))));
       const rgh = Math.max(25, Math.min(255, Math.round(78 + (rust > 0.6 ? 132 : 20) + (streak - 0.5) * 45)));
-      mImg.data[idx] = mImg.data[idx + 1] = mImg.data[idx + 2] = lum;
+      mImg.data[idx] = Math.min(255, Math.round(lum * (rust > 0.6 ? 1.12 : 1.0)));
+      mImg.data[idx + 1] = Math.round(lum * (rust > 0.6 ? 0.82 : 1.0));
+      mImg.data[idx + 2] = Math.round(lum * (rust > 0.6 ? 0.68 : 1.0));
       mImg.data[idx + 3] = 255;
       mrImg.data[idx] = mrImg.data[idx + 1] = mrImg.data[idx + 2] = rgh;
       mrImg.data[idx + 3] = 255;
@@ -465,7 +519,7 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
   mCtx.putImageData(mImg, 0, 0);
   mrCtx.putImageData(mrImg, 0, 0);
 
-  // 6. WORN TARPAULIN / DIVING CANVAS
+  // 6. WEATHERED WOOD / CANVAS BENCH FABRIC
   const fabricCanvas = document.createElement('canvas');
   fabricCanvas.width = C;
   fabricCanvas.height = C;
@@ -474,49 +528,34 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
   for (let y = 0; y < C; y++) {
     for (let x = 0; x < C; x++) {
       const idx = (y * C + x) * 4;
-      const weave = ((x % 4 < 2 ? 1 : -1) + (y % 4 < 2 ? 1 : -1)) * 10;
-      const stain = fbm(x * 0.03, y * 0.03, 619);
-      const lum = Math.max(0, Math.min(255, Math.round(154 + weave - (stain > 0.55 ? (stain - 0.55) * 145 : 0))));
-      fbImg.data[idx] = fbImg.data[idx + 1] = fbImg.data[idx + 2] = lum;
+      const grain = fbm(x * 0.04, y * 0.22, 619);
+      const stain = fbm(x * 0.03, y * 0.03, 641);
+      const lum = Math.max(0, Math.min(255, Math.round(138 + (grain - 0.5) * 46 - (stain > 0.55 ? (stain - 0.55) * 120 : 0))));
+      fbImg.data[idx] = lum;
+      fbImg.data[idx + 1] = Math.round(lum * 0.94);
+      fbImg.data[idx + 2] = Math.round(lum * 0.86);
       fbImg.data[idx + 3] = 255;
     }
   }
   fbCtx.putImageData(fbImg, 0, 0);
 
-  // 7. CREATURE GAUNT FLESH
+  // 7. CREATURE FLESH (unused placeholder texture kept for interface parity)
   const fleshCanvas = document.createElement('canvas');
   fleshCanvas.width = C;
   fleshCanvas.height = C;
   const flCtx = fleshCanvas.getContext('2d')!;
-  const flImg = flCtx.createImageData(C, C);
-  const fleshHeight = new Float32Array(C * C);
-  for (let y = 0; y < C; y++) {
-    for (let x = 0; x < C; x++) {
-      const idx = (y * C + x) * 4;
-      const vein = Math.abs(fbm(x * 0.06, y * 0.06, 701) - 0.5);
-      const sinew = fbm(x * 0.14, y * 0.035, 733);
-      let lum = 142 + (sinew - 0.5) * 88;
-      let h = 0.5 + (sinew - 0.5) * 0.36;
-      if (vein < 0.03) {
-        lum -= 68;
-        h += 0.24;
-      }
-      const cVal = Math.max(0, Math.min(255, Math.round(lum)));
-      flImg.data[idx] = flImg.data[idx + 1] = flImg.data[idx + 2] = cVal;
-      flImg.data[idx + 3] = 255;
-      fleshHeight[y * C + x] = h;
-    }
-  }
-  flCtx.putImageData(flImg, 0, 0);
-  const fleshNormalCanvas = heightToNormalCanvas(fleshHeight, C, 2.8);
+  flCtx.fillStyle = '#7a7570';
+  flCtx.fillRect(0, 0, C, C);
+  const fleshHeight = new Float32Array(C * C).fill(0.5);
+  const fleshNormalCanvas = heightToNormalCanvas(fleshHeight, C, 1.5);
 
-  // 8. DEPTH / PRESSURE GAUGE DIAL
+  // 8. PRESSURE / VOLTAGE GAUGE DIAL
   const G = 128;
   const gaugeCanvas = document.createElement('canvas');
   gaugeCanvas.width = G;
   gaugeCanvas.height = G;
   const gCtx = gaugeCanvas.getContext('2d')!;
-  gCtx.fillStyle = '#eaeae4';
+  gCtx.fillStyle = '#e4e4dc';
   gCtx.fillRect(0, 0, G, G);
   gCtx.strokeStyle = '#111';
   gCtx.lineWidth = 4;
@@ -552,116 +591,122 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
   shadowDisc.colorSpace = THREE.SRGBColorSpace;
   shadowDisc.needsUpdate = true;
 
-  // 10. SUBMERGED RIG SAFETY NOTICE POSTER (256x320)
+  // 10. SUBWAY TRANSIT CLOSURE & HAZARD NOTICE POSTER (256x320)
   const p1Canvas = document.createElement('canvas');
   p1Canvas.width = 256;
   p1Canvas.height = 320;
   const p1 = p1Canvas.getContext('2d')!;
-  p1.fillStyle = '#d8d8ce';
+  p1.fillStyle = '#d4d4ca';
   p1.fillRect(0, 0, 256, 320);
   p1.strokeStyle = '#181818';
   p1.lineWidth = 6;
   p1.strokeRect(12, 12, 232, 296);
-  p1.fillStyle = '#151515';
-  p1.fillRect(24, 24, 208, 42);
-  p1.fillStyle = '#e8e8e0';
-  p1.font = 'bold 20px monospace';
+  p1.fillStyle = '#15181c';
+  p1.fillRect(22, 22, 212, 46);
+  p1.fillStyle = '#f2f2ea';
+  p1.font = 'bold 19px monospace';
   p1.textAlign = 'center';
-  p1.fillText('SETOR ABISSAL -420M', 128, 52);
+  p1.fillText('METRÔ · LINHA 04', 128, 52);
   p1.fillStyle = '#b42020';
   p1.font = 'bold 15px monospace';
-  p1.fillText('ALERTA DE INUNDAÇÃO', 128, 92);
+  p1.fillText('ESTAÇÃO INTERDITADA', 128, 92);
   p1.fillStyle = '#151515';
-  p1.fillRect(36, 102, 184, 3);
-  p1.font = '13px monospace';
+  p1.fillRect(32, 102, 192, 3);
+  p1.font = 'bold 12px monospace';
   p1.textAlign = 'left';
   const lines = [
-    '1. SILÊNCIO NA ÁGUA',
-    '2. DESLIGUE O RÁDIO',
-    '3. SONAR ATRAI CAÇA',
-    '4. ESCOTILHA SUL ->',
+    '1. NÃO DESÇA AOS TRILHOS',
+    '2. INUNDAÇÃO NO TÚNEL SUL',
+    '3. RÁDIO ATRAI AMEAÇA',
+    '4. SAÍDA DE EMERGÊNCIA ->',
   ];
-  lines.forEach((ln, i) => p1.fillText(ln, 28, 136 + i * 28));
-  p1.fillStyle = 'rgba(20,20,20,0.28)';
-  p1.beginPath();
-  p1.arc(195, 250, 48, 0, Math.PI * 2);
-  p1.fill();
+  lines.forEach((ln, i) => p1.fillText(ln, 26, 136 + i * 28));
+  p1.fillStyle = '#d99e28';
+  p1.fillRect(28, 252, 200, 34);
   p1.fillStyle = '#121212';
-  p1.beginPath();
-  p1.moveTo(212, 320);
-  p1.lineTo(256, 268);
-  p1.lineTo(256, 320);
-  p1.fill();
+  p1.textAlign = 'center';
+  p1.font = 'bold 14px monospace';
+  p1.fillText('TERCEIRO TRILHO ATIVO', 128, 274);
 
-  // 11. ABYSSAL SONAR & BATHYMETRIC DIAGRAM POSTER (256x320)
+  // 11. SUBWAY TRANSIT ROUTE MAP POSTER (256x320)
   const p2Canvas = document.createElement('canvas');
   p2Canvas.width = 256;
   p2Canvas.height = 320;
   const p2 = p2Canvas.getContext('2d')!;
-  p2.fillStyle = '#cad2d6';
+  p2.fillStyle = '#e0e2de';
   p2.fillRect(0, 0, 256, 320);
-  p2.strokeStyle = '#141a20';
-  p2.lineWidth = 4;
-  p2.strokeRect(14, 14, 228, 292);
-  // Sonar concentric rings + sweep crosshairs
-  for (const r of [24, 48, 72]) {
-    p2.beginPath();
-    p2.arc(128, 132, r, 0, Math.PI * 2);
-    p2.stroke();
-  }
-  p2.beginPath();
-  p2.moveTo(52, 132);
-  p2.lineTo(204, 132);
-  p2.moveTo(128, 56);
-  p2.lineTo(128, 212);
-  p2.moveTo(128, 132);
-  p2.lineTo(182, 82);
-  p2.stroke();
-  p2.fillStyle = '#c42926';
-  p2.beginPath();
-  p2.arc(164, 98, 8, 0, Math.PI * 2);
-  p2.fill();
-  p2.fillStyle = '#141414';
+  p2.strokeStyle = '#1c2228';
+  p2.lineWidth = 8;
+  p2.strokeRect(10, 10, 236, 300);
+  p2.fillStyle = '#151b22';
+  p2.fillRect(20, 20, 216, 34);
+  p2.fillStyle = '#ffffff';
   p2.font = 'bold 14px monospace';
   p2.textAlign = 'center';
-  p2.fillText('BLACKWOOD · SONAR IV', 128, 264);
-  p2.fillText('MAPA DE PRESSÃO', 128, 286);
+  p2.fillText('REDE METROPOLITANA', 128, 42);
+  // Transit Line 04 (Red)
+  p2.strokeStyle = '#c92a2a';
+  p2.lineWidth = 7;
+  p2.beginPath();
+  p2.moveTo(46, 86);
+  p2.lineTo(128, 146);
+  p2.lineTo(206, 224);
+  p2.stroke();
+  // Transit Line 02 (Blue)
+  p2.strokeStyle = '#1c7ed6';
+  p2.lineWidth = 7;
+  p2.beginPath();
+  p2.moveTo(204, 82);
+  p2.lineTo(128, 146);
+  p2.lineTo(54, 228);
+  p2.stroke();
+  // Station nodes
+  for (const [sx, sy, active] of [
+    [46, 86, false],
+    [128, 146, true],
+    [206, 224, false],
+    [204, 82, false],
+    [54, 228, false],
+  ] as [number, number, boolean][]) {
+    p2.fillStyle = active ? '#ffd43b' : '#ffffff';
+    p2.beginPath();
+    p2.arc(sx, sy, active ? 10 : 7, 0, Math.PI * 2);
+    p2.fill();
+    p2.strokeStyle = '#111111';
+    p2.lineWidth = 3;
+    p2.stroke();
+  }
+  p2.fillStyle = '#181818';
+  p2.font = 'bold 13px monospace';
+  p2.fillText('BLACKWOOD · LINHA 04', 128, 268);
+  p2.fillStyle = '#b42020';
+  p2.font = 'bold 11px monospace';
+  p2.fillText('SERVIÇO SUSPENSO', 128, 288);
 
-  // 12. CHARCOAL & RUST MADNESS GRAFFITI DECAL (transparent PNG-style alpha CanvasTexture)
+  // 12. URBAN SUBWAY SPRAY-PAINT GRAFFITI DECAL (alpha)
   const grCanvas = document.createElement('canvas');
   grCanvas.width = 256;
   grCanvas.height = 256;
   const gr = grCanvas.getContext('2d')!;
   gr.clearRect(0, 0, 256, 256);
-  gr.strokeStyle = 'rgba(145,16,16,0.9)';
-  gr.fillStyle = 'rgba(145,16,16,0.94)';
-  gr.lineWidth = 4;
-  for (let i = 0; i < 5; i++) {
-    gr.beginPath();
-    gr.moveTo(36 + i * 11, 56);
-    gr.lineTo(32 + i * 11, 102);
-    gr.stroke();
-  }
-  gr.beginPath();
-  gr.moveTo(26, 90);
-  gr.lineTo(94, 62);
-  gr.stroke();
-  gr.strokeStyle = 'rgba(14,14,14,0.92)';
-  gr.beginPath();
-  for (let a = 0; a < 22; a += 0.25) {
-    const r = a * 1.4;
-    const x = 178 + Math.cos(a) * r;
-    const y = 84 + Math.sin(a) * r;
-    if (a === 0) gr.moveTo(x, y);
-    else gr.lineTo(x, y);
-  }
-  gr.stroke();
-  gr.fillStyle = 'rgba(155,14,14,0.96)';
-  gr.font = 'bold 20px monospace';
-  gr.fillText('A ÁGUA SOBE', 28, 168);
-  gr.fillStyle = 'rgba(14,14,14,0.94)';
+  gr.fillStyle = 'rgba(175,26,22,0.92)';
+  gr.font = 'bold 26px monospace';
+  gr.fillText('SEM SAÍDA', 24, 92);
+  gr.fillStyle = 'rgba(22,22,24,0.88)';
+  gr.font = 'bold 18px monospace';
+  gr.fillText('A ÁGUA SOBE', 30, 148);
+  gr.fillStyle = 'rgba(218,162,36,0.9)';
   gr.font = 'bold 15px monospace';
-  gr.fillText('DESLIGUE O RÁDIO', 30, 198);
+  gr.fillText('SILÊNCIO NOS TRILHOS', 24, 194);
+  gr.strokeStyle = 'rgba(175,26,22,0.85)';
+  gr.lineWidth = 4;
+  gr.beginPath();
+  gr.moveTo(40, 212);
+  gr.lineTo(205, 212);
+  gr.lineTo(188, 200);
+  gr.moveTo(205, 212);
+  gr.lineTo(188, 224);
+  gr.stroke();
 
   // 13. FLOOR SPLATTER / OIL DRAG DECAL (alpha)
   const stCanvas = document.createElement('canvas');
@@ -687,57 +732,39 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
     st.fill();
   }
 
-  // 14. SCATTERED RIG LOG SHEET PAPER TEXTURE (128x160)
+  // 14. SCATTERED SUBWAY NEWSPAPER / TICKET SHEET (128x160)
   const ppCanvas = document.createElement('canvas');
   ppCanvas.width = 128;
   ppCanvas.height = 160;
   const pp = ppCanvas.getContext('2d')!;
-  pp.fillStyle = '#dde2e4';
+  pp.fillStyle = '#cfcbc0';
   pp.fillRect(0, 0, 128, 160);
-  pp.strokeStyle = '#253038';
-  pp.lineWidth = 2;
-  pp.strokeRect(8, 8, 112, 144);
-  pp.fillStyle = '#1b2228';
-  for (let y = 26; y < 138; y += 14) {
-    const w = 48 + seededNoise(y, 2, 45) * 44;
-    pp.fillRect(16, y, w, 4);
+  pp.fillStyle = '#222426';
+  pp.fillRect(10, 12, 108, 18);
+  pp.fillStyle = '#36383a';
+  for (let y = 40; y < 142; y += 11) {
+    const w = 40 + seededNoise(y, 2, 45) * 62;
+    pp.fillRect(10, y, w, 4);
   }
 
-  // 15. DEEP OCEAN ABYSSAL PORTHOLE BACKING (128x192)
+  // 15. STREET SIDEWALK VENTILATION SHAFT GRATE BACKING (128x192)
   const wnCanvas = document.createElement('canvas');
   wnCanvas.width = 128;
   wnCanvas.height = 192;
   const wn = wnCanvas.getContext('2d')!;
   const wg = wn.createLinearGradient(0, 0, 0, 192);
-  wg.addColorStop(0, '#9ad8df');
-  wg.addColorStop(0.5, '#2b5868');
-  wg.addColorStop(1, '#091820');
+  wg.addColorStop(0, '#8db6dc');
+  wg.addColorStop(0.45, '#2b445e');
+  wg.addColorStop(1, '#0b1016');
   wn.fillStyle = wg;
   wn.fillRect(0, 0, 128, 192);
-  // Deep sea kelp tendrils & rising bubbles outside porthole
-  wn.strokeStyle = 'rgba(6,14,18,0.78)';
-  wn.lineWidth = 4;
-  wn.beginPath();
-  wn.moveTo(26, 192);
-  wn.quadraticCurveTo(44, 130, 32, 74);
-  wn.quadraticCurveTo(22, 40, 40, 18);
-  wn.moveTo(86, 192);
-  wn.quadraticCurveTo(68, 140, 88, 92);
-  wn.quadraticCurveTo(98, 56, 82, 26);
-  wn.stroke();
-  wn.fillStyle = 'rgba(210,248,255,0.6)';
-  for (const [bx, by, br] of [
-    [56, 148, 3],
-    [62, 114, 4.5],
-    [52, 78, 2.5],
-    [72, 52, 3.5],
-  ]) {
-    wn.beginPath();
-    wn.arc(bx, by, br, 0, Math.PI * 2);
-    wn.fill();
+  // Concrete shaft side brick lines & street light grate shadows
+  wn.fillStyle = 'rgba(12,16,22,0.72)';
+  for (let gy = 14; gy < 176; gy += 24) {
+    wn.fillRect(0, gy, 128, 8);
   }
 
-  // 16. SOFT DUST / PLANKTON MOTE SPRITE (32x32)
+  // 16. SOFT DUST MOTE SPRITE (32x32)
   const dmCanvas = document.createElement('canvas');
   dmCanvas.width = 32;
   dmCanvas.height = 32;
@@ -749,30 +776,34 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
   dm.fillStyle = dmg;
   dm.fillRect(0, 0, 32, 32);
 
-  // 16b. CREEPING BILGE VAPOR WISP SPRITE (64x64)
+  // 16b. CREEPING TUNNEL & FLOOR MIST WISP SPRITE (128x128 ultra-soft feathering)
+  const MWS = 128;
   const mwCanvas = document.createElement('canvas');
-  mwCanvas.width = 64;
-  mwCanvas.height = 64;
+  mwCanvas.width = MWS;
+  mwCanvas.height = MWS;
   const mwCtx = mwCanvas.getContext('2d')!;
-  const mwImg = mwCtx.createImageData(64, 64);
-  for (let y = 0; y < 64; y++) {
-    for (let x = 0; x < 64; x++) {
-      const dx = (x - 31.5) / 31.5;
-      const dy = (y - 31.5) / 31.5;
+  const mwImg = mwCtx.createImageData(MWS, MWS);
+  for (let y = 0; y < MWS; y++) {
+    for (let x = 0; x < MWS; x++) {
+      const dx = (x - (MWS - 1) * 0.5) / ((MWS - 1) * 0.5);
+      const dy = (y - (MWS - 1) * 0.5) / ((MWS - 1) * 0.5);
       const dist = Math.hypot(dx, dy);
-      const radial = Math.max(0, 1 - dist);
-      const wisp = fbm(x * 0.08, y * 0.08, 751);
-      const alpha = Math.max(0, Math.min(255, Math.round(radial * radial * (0.45 + wisp * 0.75) * 140)));
-      const idx = (y * 64 + x) * 4;
-      mwImg.data[idx] = 178;
-      mwImg.data[idx + 1] = 202;
-      mwImg.data[idx + 2] = 216;
+      const falloff = Math.max(0, 1 - dist);
+      const smoothRadial = falloff * falloff * (3 - 2 * falloff);
+      const wisp1 = fbm(x * 0.045, y * 0.045, 751);
+      const wisp2 = fbm(x * 0.095, y * 0.095, 787);
+      const density = smoothRadial * (0.42 + wisp1 * 0.45 + wisp2 * 0.28);
+      const alpha = Math.max(0, Math.min(255, Math.round(density * 165)));
+      const idx = (y * MWS + x) * 4;
+      mwImg.data[idx] = 184;
+      mwImg.data[idx + 1] = 200;
+      mwImg.data[idx + 2] = 214;
       mwImg.data[idx + 3] = alpha;
     }
   }
   mwCtx.putImageData(mwImg, 0, 0);
 
-  // 17. WET OFFSHORE DECKING GROUND (512x512)
+  // 17. CRUSHED TRACK BALLAST GRAVEL BED (512x512)
   const gCanvas = document.createElement('canvas');
   gCanvas.width = W;
   gCanvas.height = W;
@@ -788,31 +819,23 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
   for (let y = 0; y < W; y++) {
     for (let x = 0; x < W; x++) {
       const idx = (y * W + x) * 4;
-      const n1 = fbm(x * 0.032, y * 0.032, 811);
-      const n2 = fbm(x * 0.16, y * 0.16, 823);
-      const puddle = fbm(x * 0.014, y * 0.014, 839);
+      const pebble = fbm(x * 0.24, y * 0.24, 823);
+      const oil = fbm(x * 0.024, y * 0.024, 839);
+      let lum = 68 + (pebble - 0.5) * 64;
+      let h = 0.48 + (pebble - 0.5) * 0.42;
+      let rough = 212;
 
-      const row = Math.floor(y / 32);
-      const col = Math.floor((x + (row % 2) * 24) / 48);
-      const ux = ((x + (row % 2) * 24) % 48) / 48;
-      const uy = (y % 32) / 32;
-      const seam = ux < 0.08 || ux > 0.92 || uy < 0.1 || uy > 0.9;
-      const stoneTint = (seededNoise(col, row, 853) - 0.5) * 40;
-
-      let lum = seam ? 26 : 92 + stoneTint + (n1 - 0.5) * 46 + (n2 - 0.5) * 28;
-      let h = seam ? 0.14 : 0.6 + (n2 - 0.5) * 0.22;
-      let rough = seam ? 245 : 198;
-
-      if (puddle > 0.55) {
-        const wet = Math.min(1, (puddle - 0.55) * 4.2);
-        rough = Math.round(rough * (1 - wet * 0.88));
-        lum -= wet * 20;
-        h = h * (1 - wet * 0.65) + 0.66 * (wet * 0.65);
+      if (oil > 0.56) {
+        const wet = Math.min(1, (oil - 0.56) * 4.0);
+        rough = Math.round(rough * (1 - wet * 0.85));
+        lum -= wet * 24;
       }
 
       const cVal = Math.max(0, Math.min(255, Math.round(lum)));
-      const rVal = Math.max(14, Math.min(255, Math.round(rough)));
-      gImg.data[idx] = gImg.data[idx + 1] = gImg.data[idx + 2] = cVal;
+      const rVal = Math.max(20, Math.min(255, Math.round(rough)));
+      gImg.data[idx] = cVal;
+      gImg.data[idx + 1] = Math.round(cVal * 0.96);
+      gImg.data[idx + 2] = Math.round(cVal * 0.92);
       gImg.data[idx + 3] = 255;
       grRoughImg.data[idx] = grRoughImg.data[idx + 1] = grRoughImg.data[idx + 2] = rVal;
       grRoughImg.data[idx + 3] = 255;
@@ -823,7 +846,7 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
   grRoughCtx.putImageData(grRoughImg, 0, 0);
   const gNormalCanvas = heightToNormalCanvas(gHeight, W, 3.0);
 
-  // 18. EXTERIOR RIG STEEL PLATING (256x256)
+  // 18. TUNNEL MASONRY / CONCRETE BLOCKWORK (256x256)
   const sbCanvas = document.createElement('canvas');
   sbCanvas.width = C;
   sbCanvas.height = C;
@@ -837,9 +860,7 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
       const uy = (y % 48) / 48;
       const mortar = ux < 0.06 || ux > 0.94 || uy < 0.08 || uy > 0.92;
       const n1 = fbm(x * 0.05, y * 0.05, 907);
-      const moss = fbm(x * 0.02, y * 0.02, 919);
-      let lum = mortar ? 30 : 114 + (n1 - 0.5) * 52;
-      if (moss > 0.62) lum -= (moss - 0.62) * 140;
+      const lum = mortar ? 30 : 108 + (n1 - 0.5) * 48;
       const cVal = Math.max(0, Math.min(255, Math.round(lum)));
       sbImg.data[idx] = sbImg.data[idx + 1] = sbImg.data[idx + 2] = cVal;
       sbImg.data[idx + 3] = 255;
@@ -849,7 +870,7 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
   sbCtx.putImageData(sbImg, 0, 0);
   const sbNormalCanvas = heightToNormalCanvas(sbHeight, C, 3.0);
 
-  // 19. CORRODED PILING TEXTURE (128x128)
+  // 19. CREOSOTE WOODEN RAILWAY TIE TEXTURE (128x128)
   const bkCanvas = document.createElement('canvas');
   bkCanvas.width = G;
   bkCanvas.height = G;
@@ -859,30 +880,257 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
     for (let x = 0; x < G; x++) {
       const idx = (y * G + x) * 4;
       const furrow = fbm(x * 0.24, y * 0.035, 967);
-      const cVal = Math.max(0, Math.min(255, Math.round(48 + furrow * 92)));
-      bkImg.data[idx] = bkImg.data[idx + 1] = bkImg.data[idx + 2] = cVal;
+      const cVal = Math.max(0, Math.min(255, Math.round(46 + furrow * 58)));
+      bkImg.data[idx] = Math.round(cVal * 1.15);
+      bkImg.data[idx + 1] = Math.round(cVal * 0.95);
+      bkImg.data[idx + 2] = Math.round(cVal * 0.78);
       bkImg.data[idx + 3] = 255;
     }
   }
   bkCtx.putImageData(bkImg, 0, 0);
 
-  // 20. SUBMERGED RIG BULKHEAD SIGNAGE (512x128)
+  // 20. SUBWAY STATION ENAMELED NAME PLAQUE SIGNAGE (512x128)
   const sgCanvas = document.createElement('canvas');
   sgCanvas.width = 512;
   sgCanvas.height = 128;
   const sg = sgCanvas.getContext('2d')!;
-  sg.fillStyle = '#14191e';
+  sg.fillStyle = '#0e1116';
   sg.fillRect(0, 0, 512, 128);
-  sg.strokeStyle = '#d4d4cc';
-  sg.lineWidth = 6;
-  sg.strokeRect(8, 8, 496, 112);
-  sg.fillStyle = '#ecece4';
+  sg.fillStyle = '#c92a2a';
+  sg.fillRect(0, 0, 512, 14);
+  sg.strokeStyle = '#e8e8e0';
+  sg.lineWidth = 4;
+  sg.strokeRect(6, 18, 500, 104);
+  sg.fillStyle = '#f5f5ef';
   sg.font = 'bold 34px monospace';
   sg.textAlign = 'center';
-  sg.fillText('PLATAFORMA BLACKWOOD', 256, 62);
+  sg.fillText('ESTAÇÃO BLACKWOOD', 256, 68);
   sg.font = 'bold 17px monospace';
-  sg.fillStyle = '#8cc4d0';
-  sg.fillText('SETOR ABISSAL · -420 METROS', 256, 98);
+  sg.fillStyle = '#ffd43b';
+  sg.fillText('LINHA 04 · PLATAFORMA SUL · SAÍDA ->', 256, 102);
+
+  // 21. CORRUGATED STAINLESS SUBWAY CAR LIVERY (256x256)
+  const tcCanvas = document.createElement('canvas');
+  tcCanvas.width = C;
+  tcCanvas.height = C;
+  const tc = tcCanvas.getContext('2d')!;
+  tc.fillStyle = '#586068';
+  tc.fillRect(0, 0, C, C);
+  // Corrugated horizontal stainless fluting
+  for (let y = 0; y < C; y += 8) {
+    const shade = y % 16 === 0 ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.22)';
+    tc.fillStyle = shade;
+    tc.fillRect(0, y, C, 4);
+  }
+  // Vertical panel seams & rivet lines
+  for (const sx of [64, 192]) {
+    tc.fillStyle = 'rgba(12,14,16,0.45)';
+    tc.fillRect(sx, 0, 2, C);
+    tc.fillStyle = 'rgba(220,230,235,0.2)';
+    for (let ry = 10; ry < C; ry += 18) {
+      tc.fillRect(sx - 4, ry, 2, 2);
+      tc.fillRect(sx + 4, ry, 2, 2);
+    }
+  }
+  // Crimson & ochre Line 04 livery band
+  tc.fillStyle = '#7c1a1a';
+  tc.fillRect(0, 128, C, 38);
+  tc.fillStyle = '#c48f2a';
+  tc.fillRect(0, 166, C, 8);
+  // Rust blisters & grime drips
+  for (let i = 0; i < 85; i++) {
+    const gx = seededNoise(i, 3, 991) * C;
+    const gy = seededNoise(i, 7, 991) * C;
+    const gh = 10 + seededNoise(i, 11, 991) * 44;
+    tc.fillStyle = i % 4 === 0 ? 'rgba(98, 46, 24, 0.32)' : 'rgba(16, 18, 20, 0.25)';
+    tc.fillRect(gx, gy, 3 + seededNoise(i, 13, 991) * 7, gh);
+  }
+  tc.fillStyle = '#e8e8e0';
+  tc.font = 'bold 16px monospace';
+  tc.textAlign = 'center';
+  tc.fillText('METRÔ 04 · 402', 128, 152);
+
+  // 22. BACKLIT EMERGENCY SUBWAY EXIT SIGN (256x96)
+  const exCanvas = document.createElement('canvas');
+  exCanvas.width = 256;
+  exCanvas.height = 96;
+  const ex = exCanvas.getContext('2d')!;
+  ex.fillStyle = '#140c0c';
+  ex.fillRect(0, 0, 256, 96);
+  ex.fillStyle = '#8d1c16';
+  ex.fillRect(8, 8, 240, 80);
+  ex.strokeStyle = '#f2ede4';
+  ex.lineWidth = 3;
+  ex.strokeRect(12, 12, 232, 72);
+  // Running emergency exit pictogram box on left
+  ex.fillStyle = '#f5f5ef';
+  ex.fillRect(22, 22, 42, 52);
+  ex.fillStyle = '#181414';
+  ex.beginPath();
+  ex.arc(43, 33, 5, 0, Math.PI * 2);
+  ex.fill();
+  ex.lineWidth = 4;
+  ex.strokeStyle = '#181414';
+  ex.beginPath();
+  ex.moveTo(43, 39);
+  ex.lineTo(41, 54);
+  ex.lineTo(32, 68);
+  ex.moveTo(41, 54);
+  ex.lineTo(52, 66);
+  ex.moveTo(34, 46);
+  ex.lineTo(52, 44);
+  ex.stroke();
+  // Text + arrow
+  ex.fillStyle = '#fff9f0';
+  ex.font = 'bold 34px monospace';
+  ex.textAlign = 'left';
+  ex.fillText('SAÍDA', 76, 56);
+  ex.font = 'bold 14px monospace';
+  ex.fillStyle = '#ffd4b8';
+  ex.fillText('EMERGÊNCIA · EXIT ->', 78, 76);
+  // Subtle grime & soot streaks
+  for (let i = 0; i < 24; i++) {
+    const gx = seededNoise(i, 5, 613) * 256;
+    const gy = seededNoise(i, 9, 613) * 96;
+    ex.fillStyle = 'rgba(10,8,8,0.34)';
+    ex.fillRect(gx, gy, 3 + seededNoise(i, 12, 613) * 14, 4 + seededNoise(i, 15, 613) * 16);
+  }
+
+  // 23. ILLUMINATED LINE 04 SUBWAY ROUTE MAP LIGHTBOX (512x256)
+  const mrCanvas = document.createElement('canvas');
+  mrCanvas.width = 512;
+  mrCanvas.height = 256;
+  const mr = mrCanvas.getContext('2d')!;
+  mr.fillStyle = '#0d141c';
+  mr.fillRect(0, 0, 512, 256);
+  mr.fillStyle = '#e8ece8';
+  mr.fillRect(10, 10, 492, 236);
+  mr.fillStyle = '#121820';
+  mr.fillRect(16, 16, 480, 40);
+  mr.fillStyle = '#f5f6f0';
+  mr.font = 'bold 19px monospace';
+  mr.textAlign = 'left';
+  mr.fillText('METRÔ · LINHA 04 VERMELHA', 28, 42);
+  mr.fillStyle = '#ffd43b';
+  mr.textAlign = 'right';
+  mr.font = 'bold 14px monospace';
+  mr.fillText('ESTAÇÃO BLACKWOOD', 484, 41);
+
+  // Horizontal Line 04 Crimson Route + Vertical Crossing Line 02 Cyan
+  mr.strokeStyle = '#c92a2a';
+  mr.lineWidth = 10;
+  mr.beginPath();
+  mr.moveTo(42, 128);
+  mr.lineTo(470, 128);
+  mr.stroke();
+
+  mr.strokeStyle = '#1c7ed6';
+  mr.lineWidth = 7;
+  mr.beginPath();
+  mr.moveTo(256, 72);
+  mr.lineTo(256, 198);
+  mr.stroke();
+
+  mr.strokeStyle = '#d99e28';
+  mr.lineWidth = 6;
+  mr.beginPath();
+  mr.moveTo(118, 128);
+  mr.lineTo(192, 188);
+  mr.lineTo(392, 188);
+  mr.stroke();
+
+  const stations: [number, number, string, boolean][] = [
+    [52, 128, 'NORTE', false],
+    [118, 128, 'VILA FERRO', false],
+    [186, 128, 'USINA', false],
+    [256, 128, 'BLACKWOOD', true],
+    [338, 128, 'MERCADO', false],
+    [408, 128, 'DOCAS', false],
+    [464, 128, 'TERMINAL', false],
+  ];
+  mr.font = 'bold 10px monospace';
+  mr.textAlign = 'center';
+  for (const [sx, sy, label, current] of stations) {
+    mr.fillStyle = current ? '#ffd43b' : '#ffffff';
+    mr.beginPath();
+    mr.arc(sx, sy, current ? 11 : 7, 0, Math.PI * 2);
+    mr.fill();
+    mr.strokeStyle = '#11151a';
+    mr.lineWidth = 3;
+    mr.stroke();
+    mr.fillStyle = current ? '#b42020' : '#182026';
+    mr.fillText(label, sx, current ? sy - 18 : sy + 24);
+  }
+  // Track platform guide footer
+  mr.fillStyle = '#161d24';
+  mr.fillRect(16, 206, 480, 34);
+  mr.fillStyle = '#d4dde4';
+  mr.font = 'bold 13px monospace';
+  mr.textAlign = 'left';
+  mr.fillText('<- VIA 01 CENTRO', 28, 228);
+  mr.textAlign = 'right';
+  mr.fillStyle = '#ffd43b';
+  mr.fillText('VIA 02 TERMINAL ->', 484, 228);
+
+  // 24. AUTOMATED TICKET VENDING MACHINE SCREEN (256x256)
+  const tsCanvas = document.createElement('canvas');
+  tsCanvas.width = 256;
+  tsCanvas.height = 256;
+  const ts = tsCanvas.getContext('2d')!;
+  ts.fillStyle = '#091a24';
+  ts.fillRect(0, 0, 256, 256);
+  ts.fillStyle = '#103546';
+  ts.fillRect(10, 10, 236, 44);
+  ts.fillStyle = '#7bf2ff';
+  ts.font = 'bold 17px monospace';
+  ts.textAlign = 'center';
+  ts.fillText('BILHETE DIGITAL', 128, 38);
+  ts.strokeStyle = '#2d7a96';
+  ts.lineWidth = 3;
+  ts.strokeRect(12, 64, 232, 128);
+  ts.fillStyle = '#d9f4ff';
+  ts.font = 'bold 14px monospace';
+  ts.fillText('METRÔ LINHA 04', 128, 92);
+  ts.fillStyle = '#f3b644';
+  ts.fillRect(28, 108, 200, 32);
+  ts.fillStyle = '#141414';
+  ts.font = 'bold 15px monospace';
+  ts.fillText('REDE INTERDITADA', 128, 129);
+  ts.fillStyle = '#7bf2ff';
+  ts.font = 'bold 12px monospace';
+  ts.fillText('SISTEMA EM EMERGÊNCIA', 128, 168);
+  // Faux touch menu buttons at bottom
+  for (let i = 0; i < 3; i++) {
+    ts.fillStyle = i === 1 ? '#1e4e62' : '#122c38';
+    ts.fillRect(18 + i * 76, 204, 68, 34);
+    ts.strokeStyle = '#53b8cf';
+    ts.lineWidth = 2;
+    ts.strokeRect(18 + i * 76, 204, 68, 34);
+  }
+
+  // 25. HAZARD STRIPE & BARRICADE CAUTION TAPE TEXTURE (256x64)
+  const htCanvas = document.createElement('canvas');
+  htCanvas.width = 256;
+  htCanvas.height = 64;
+  const ht = htCanvas.getContext('2d')!;
+  ht.fillStyle = '#d49a24';
+  ht.fillRect(0, 0, 256, 64);
+  ht.fillStyle = '#15171a';
+  for (let x = -64; x < 320; x += 36) {
+    ht.beginPath();
+    ht.moveTo(x, 64);
+    ht.lineTo(x + 18, 64);
+    ht.lineTo(x + 50, 0);
+    ht.lineTo(x + 32, 0);
+    ht.closePath();
+    ht.fill();
+  }
+  ht.fillStyle = '#121316';
+  ht.fillRect(36, 16, 184, 32);
+  ht.fillStyle = '#f6d658';
+  ht.font = 'bold 15px monospace';
+  ht.textAlign = 'center';
+  ht.fillText('ACESSO INTERDITADO', 128, 37);
 
   return {
     wallMap: reg(finalizeTexture(wallCanvas, aniso, true, 1, 1)),
@@ -910,13 +1158,18 @@ export function createSanatoriumTextures(renderer: THREE.WebGLRenderer): Sanator
     windowGlowMap: reg(finalizeTexture(wnCanvas, aniso, true, 1, 1)),
     dustMoteMap: reg(finalizeTexture(dmCanvas, aniso, true, 1, 1)),
     mistWispMap: reg(finalizeTexture(mwCanvas, aniso, true, 1, 1)),
-    courtyardGroundMap: reg(finalizeTexture(gCanvas, aniso, true, 14, 14)),
-    courtyardGroundNormal: reg(finalizeTexture(gNormalCanvas, aniso, false, 14, 14)),
-    courtyardGroundRoughness: reg(finalizeTexture(gRoughCanvas, aniso, false, 14, 14)),
+    courtyardGroundMap: reg(finalizeTexture(gCanvas, aniso, true, 10, 2)),
+    courtyardGroundNormal: reg(finalizeTexture(gNormalCanvas, aniso, false, 10, 2)),
+    courtyardGroundRoughness: reg(finalizeTexture(gRoughCanvas, aniso, false, 10, 2)),
     stoneBrickMap: reg(finalizeTexture(sbCanvas, aniso, true, 4, 2)),
     stoneBrickNormal: reg(finalizeTexture(sbNormalCanvas, aniso, false, 4, 2)),
-    barkMap: reg(finalizeTexture(bkCanvas, aniso, true, 1, 2)),
+    barkMap: reg(finalizeTexture(bkCanvas, aniso, true, 1, 1)),
     signageMap: reg(finalizeTexture(sgCanvas, aniso, true, 1, 1)),
+    exitSignMap: reg(finalizeTexture(exCanvas, aniso, true, 1, 1)),
+    trainLiveryMap: reg(finalizeTexture(tcCanvas, aniso, true, 2, 1)),
+    metroRouteMap: reg(finalizeTexture(mrCanvas, aniso, true, 1, 1)),
+    ticketScreenMap: reg(finalizeTexture(tsCanvas, aniso, true, 1, 1)),
+    hazardTapeMap: reg(finalizeTexture(htCanvas, aniso, true, 1, 1)),
     dispose: () => {
       for (const t of created) t.dispose();
     },

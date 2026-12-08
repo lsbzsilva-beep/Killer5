@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Volume2, VolumeX, Flashlight, SlidersHorizontal, Radar, KeyRound, Zap, Map, Eye, Radio, Waves } from 'lucide-react';
+import { Flashlight, SlidersHorizontal, Radar, KeyRound, Zap, Map, Waves, Maximize2, Minimize2, Target } from 'lucide-react';
 import { EngineSettings, HudSnapshot, SanatoriumEngine } from './game/SanatoriumEngine';
 import { LEVEL_STORAGE_KEY, LevelConfig, loadSavedLevelConfig } from './game/mapData';
 import { MobileControls } from './components/MobileControls';
 import { ControlDock } from './components/ControlDock';
 import { LevelEditor } from './components/LevelEditor';
+import { MiniDvViewfinder } from './components/MiniDvViewfinder';
+import { MiniDvViewfinder } from './components/MiniDvViewfinder';
 
 const INITIAL_HUD: HudSnapshot = {
   hp: 100,
@@ -12,7 +14,7 @@ const INITIAL_HUD: HudSnapshot = {
   cameraOn: false,
   battery: 100,
   phase: 'title',
-  objective: 'Plataforma submersa: pegue a Chave e ligue o Disjuntor para abrir a Escotilha.',
+  objective: 'Estação abandonada: pegue a Chave na Bilheteria e religue o Disjuntor na Subestação.',
   elapsedSec: 0,
   hint: '',
   hasKey: false,
@@ -31,7 +33,6 @@ const INITIAL_HUD: HudSnapshot = {
   doorLocked: false,
   peekingDoor: false,
   interactPrompt: null,
-  thirdPerson: true,
   waterLevelCm: 2,
   flashCharges: 2,
   maxFlashCharges: 3,
@@ -40,17 +41,18 @@ const INITIAL_HUD: HudSnapshot = {
   radioSignal: 0,
   sonarPulse: 0,
   sonarProximity: 0,
-  sfxPopups: [],
+  runStamina: 100,
+  isSprinting: false,
+  staminaExhausted: false,
 };
 
 const INITIAL_SETTINGS: EngineSettings = {
-  ditherMode: 'hatch',
-  palette: 'auto',
-  colorDepth: '5mixed',
   pixelScale: 1,
+  graphicsMode: 'foundfootage',
+  filmGrain: true,
   lightBoost: 1.05,
   spatialAudio: true,
-  thirdPerson: true,
+  enemyEnabled: false,
 };
 
 export default function App() {
@@ -70,6 +72,22 @@ export default function App() {
   const [isCoarsePointer, setIsCoarsePointer] = useState(false);
   const [showTouchOverride, setShowTouchOverride] = useState(false);
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [objectiveVisible, setObjectiveVisible] = useState(false);
+
+  useEffect(() => {
+    const syncFs = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    syncFs();
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+    };
+  }, []);
 
   useEffect(() => {
     editorOpenRef.current = editorOpen;
@@ -89,6 +107,16 @@ export default function App() {
     mq.addEventListener?.('change', syncCoarse);
     return () => mq.removeEventListener?.('change', syncCoarse);
   }, []);
+
+  useEffect(() => {
+    if (hud.phase !== 'playing') {
+      setObjectiveVisible(false);
+      return;
+    }
+    setObjectiveVisible(true);
+    const timer = window.setTimeout(() => setObjectiveVisible(false), 4500);
+    return () => window.clearTimeout(timer);
+  }, [hud.phase, hud.objective]);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -119,7 +147,6 @@ export default function App() {
       if (e.code === 'KeyC') engine.toggleCamera();
       if (e.code === 'KeyB') engine.triggerStrobeFlash();
       if (e.code === 'KeyN') engine.toggleRadio();
-      if (e.code === 'KeyV') handleUpdateSettings({ thirdPerson: !settingsRef.current.thirdPerson });
       if (e.code === 'KeyH') setDockCollapsed((c) => !c);
     };
 
@@ -131,7 +158,7 @@ export default function App() {
     const onMouseMove = (e: MouseEvent) => {
       if (editorOpenRef.current) return;
       if (document.pointerLockElement === engine.getDomElement()) {
-        engine.addLookDelta(e.movementX * 0.0024, e.movementY * 0.002);
+        engine.addLookDelta(e.movementX * 0.0026, e.movementY * 0.0022);
       }
     };
 
@@ -196,6 +223,27 @@ export default function App() {
   const handleTriggerFlash = useCallback(() => engineRef.current?.triggerStrobeFlash(), []);
   const handleToggleRadio = useCallback(() => engineRef.current?.toggleRadio(), []);
   const handleToggleTouchOverride = useCallback(() => setShowTouchOverride((v) => !v), []);
+  const handleToggleFullscreen = useCallback(async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    try {
+      if (document.fullscreenElement || doc.webkitFullscreenElement) {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+      } else if (root.requestFullscreen) {
+        await root.requestFullscreen();
+      } else if (root.webkitRequestFullscreen) {
+        await root.webkitRequestFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen denial inside restricted iframes
+    }
+  }, []);
   const handleTouchMove = useCallback((x: number, y: number, sprint: boolean) => {
     engineRef.current?.setTouchMove(x, y, sprint);
   }, []);
@@ -261,7 +309,7 @@ export default function App() {
           const dy = e.clientY - lookPointerRef.current.y;
           lookPointerRef.current.x = e.clientX;
           lookPointerRef.current.y = e.clientY;
-          engineRef.current?.addLookDelta(dx * 0.0065, dy * 0.005);
+          engineRef.current?.addLookDelta(dx * 0.0085, dy * 0.0068);
         }
       }}
       onPointerUp={(e) => {
@@ -286,192 +334,142 @@ export default function App() {
       {/* Isolated WebGL Canvas Mount */}
       <div ref={mountRef} className="absolute inset-0 h-full w-full" />
 
-      {/* Manga Graphic-Novel 3D->2D Onomatopoeia Callouts */}
-      {hud.phase === 'playing' && hud.sfxPopups.length > 0 && (
-        <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
-          {hud.sfxPopups.map((popup) => (
-            <div
-              key={popup.id}
-              style={{
-                left: `${popup.screenX}%`,
-                top: `${popup.screenY}%`,
-                opacity: popup.opacity,
-                transform: `translate(-50%, -50%) rotate(${popup.tiltDeg}deg)`,
-              }}
-              className={`font-display absolute border-2 px-2.5 py-0.5 text-lg font-bold tracking-[0.14em] shadow-[4px_4px_0_#000] sm:text-2xl ${
-                popup.accent
-                  ? 'border-[#050506] bg-[#ffe066] text-[#050506]'
-                  : 'border-white bg-[#050506] text-white'
-              }`}
-            >
-              {popup.text}
-            </div>
-          ))}
-        </div>
-      )}
-
       {/* Minimal Top HUD */}
-      <header className="pointer-events-none absolute top-0 left-0 right-0 z-10 flex items-start justify-between gap-4 p-3.5 sm:p-5">
-        <div className="bg-[#050506]/88 border border-white/25 px-3.5 py-2.5">
-          <div className="flex flex-wrap items-center gap-2 text-sm font-bold tabular-nums sm:text-base">
+      <header className="pointer-events-none absolute top-0 left-0 right-0 z-10 flex items-start justify-between gap-3 p-3 sm:p-4">
+        <div className="border border-white/15 bg-[#050506]/65 px-3 py-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold tabular-nums sm:text-sm">
             <span className={hud.hp <= 30 ? 'text-red-400' : 'text-white'}>
               ♥ {hud.hp}
             </span>
-            <span className="text-white/30">/</span>
-            <span className="flex items-center gap-1 text-xs text-white/85">
-              <Flashlight className="h-3.5 w-3.5" />
+            <span className="text-white/25">·</span>
+            <span className="flex items-center gap-1 text-[11px] text-white/80">
+              <Flashlight className="h-3 w-3" />
               {hud.flashlightOn || hud.cameraOn ? `${hud.battery}%` : 'OFF'}
             </span>
-            <span className="text-white/30">/</span>
-            <span className={`flex items-center gap-1 text-xs ${hud.waterLevelCm >= 18 ? 'text-[#5ef2ff]' : 'text-white/75'}`}>
-              <Waves className="h-3.5 w-3.5" />
-              {hud.waterLevelCm}cm
+            <span className="text-white/25">·</span>
+            <span className={`flex items-center gap-1 text-[11px] ${hud.hasKey ? 'text-[#80ff72]' : 'text-white/50'}`}>
+              <KeyRound className="h-3 w-3" />
+              {hud.hasKey ? 'OK' : '—'}
             </span>
+            <span className="text-white/25">·</span>
+            <span className={`flex items-center gap-1 text-[11px] ${hud.powerOn ? 'text-[#80ff72]' : 'text-white/50'}`}>
+              <Zap className="h-3 w-3" />
+              {hud.powerOn ? 'ON' : 'OFF'}
+            </span>
+            {hud.waterLevelCm >= 12 && (
+              <>
+                <span className="text-white/25">·</span>
+                <span className="flex items-center gap-1 text-[11px] text-[#5ef2ff]">
+                  <Waves className="h-3 w-3" />
+                  {hud.waterLevelCm}cm
+                </span>
+              </>
+            )}
             {hud.cameraOn && (
               <>
-                <span className="text-white/30">/</span>
-                <span className="flex items-center gap-1 text-xs font-bold text-[#5ef2ff]">
-                  <Radar className="h-3.5 w-3.5" />
+                <span className="text-white/25">·</span>
+                <span className="flex items-center gap-1 text-[11px] text-[#5ef2ff]">
+                  <Radar className="h-3 w-3" />
                   SONAR
                 </span>
               </>
             )}
             {hud.crouching && (
               <>
-                <span className="text-white/30">/</span>
-                <span className="text-xs font-bold tracking-wider text-[#f3b644]">
-                  AGACHADO
-                </span>
+                <span className="text-white/25">·</span>
+                <span className="text-[11px] text-[#f3b644]">AGACHADO</span>
               </>
             )}
             {hud.isHiding && (
               <>
-                <span className="text-white/30">/</span>
-                <span className="text-xs font-bold tracking-wider text-[#f3b644]">
-                  ESCONDIDO
-                </span>
+                <span className="text-white/25">·</span>
+                <span className="text-[11px] text-[#f3b644]">ESCONDIDO</span>
               </>
             )}
           </div>
-          <p className="mt-1 text-[11px] leading-snug text-white/80">
-            {hud.objective}
-          </p>
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-white/15 pt-1.5 text-[11px] font-semibold tabular-nums">
-            <span className={`flex items-center gap-1 ${hud.hasKey ? 'text-[#80ff72]' : 'text-white/50'}`}>
-              <KeyRound className="h-3 w-3" />
-              {hud.hasKey ? 'Chave: OK' : 'Chave: —'}
-            </span>
-            <span className="text-white/25">|</span>
-            <span className={`flex items-center gap-1 ${hud.powerOn ? 'text-[#80ff72]' : 'text-white/50'}`}>
-              <Zap className="h-3 w-3" />
-              {hud.powerOn ? 'Disjuntor: ON' : 'Disjuntor: OFF'}
-            </span>
-            <span className="text-white/25">|</span>
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={handleTriggerFlash}
-              className={`pointer-events-auto flex items-center gap-1 ${
-                hud.flashCharges > 0 && hud.flashCooldownFrac <= 0
-                  ? 'text-[#ffe066] hover:underline'
-                  : 'text-white/45'
-              }`}
-              title="Disparar Flash Estroboscópico [B]"
-            >
-              <Zap className="h-3 w-3" />
-              Flash: {hud.flashCharges}/{hud.maxFlashCharges} [B]
-            </button>
-            <span className="text-white/25">|</span>
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={handleToggleRadio}
-              className={`pointer-events-auto flex items-center gap-1 ${
-                hud.radioOn
-                  ? hud.radioSignal > 40
-                    ? 'text-red-400 hover:underline'
-                    : 'text-[#f3b644] hover:underline'
-                  : 'text-white/45 hover:underline'
-              }`}
-              title="Alternar Rádio AM Tático [N]"
-            >
-              <Radio className="h-3 w-3" />
-              Rádio: {hud.radioOn ? `${hud.radioSignal}%` : 'OFF'} [N]
-            </button>
-            <span className="text-white/25">|</span>
-            <span className={hud.bottles > 0 ? 'text-white/90' : 'text-white/45'}>
-              Frascos: {hud.bottles}/{hud.maxBottles}
-            </span>
-            <span className="text-white/25">|</span>
-            <span className={hud.traps > 0 ? 'text-[#80ff72]' : 'text-white/45'}>
-              Armadilhas: {hud.traps}/{hud.maxTraps}
-            </span>
-          </div>
+
+          {!touchActive && (
+            <div className="mt-1 flex items-center gap-2 text-[11px] text-white/65">
+              <span className="truncate max-w-[440px]">{hud.objective}</span>
+              {settings.enemyEnabled && (
+                <span className="hidden md:inline text-white/45 tabular-nums">
+                  · Flash {hud.flashCharges} · Rádio {hud.radioOn ? `${hud.radioSignal}%` : 'OFF'} · Frascos {hud.bottles} · Arm. {hud.traps}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Quick Top-Right Camera View, Audio & Settings Toggles */}
-        <div className="pointer-events-auto flex items-center gap-2">
+        {/* Clean Top-Right Corner: Objective toggle (mobile), Fullscreen & Settings */}
+        <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
+          {touchActive && hud.phase === 'playing' && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => setObjectiveVisible((v) => !v)}
+              className={`flex h-10 w-10 items-center justify-center border transition-colors ${
+                objectiveVisible
+                  ? 'border-white bg-[#f4f4f0] text-[#050506]'
+                  : 'border-white/25 bg-[#050506]/65 text-white hover:bg-white hover:text-black'
+              }`}
+              aria-label="Mostrar objetivo"
+            >
+              <Target className="h-4 w-4" />
+            </button>
+          )}
+
           <button
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => handleUpdateSettings({ thirdPerson: !settings.thirdPerson })}
-            className={`flex min-h-[40px] items-center gap-1.5 border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-              settings.thirdPerson
+            onClick={handleToggleFullscreen}
+            className={`flex h-10 items-center gap-1.5 border px-2.5 text-xs font-semibold transition-colors ${
+              isFullscreen
                 ? 'border-white bg-[#f4f4f0] text-[#050506]'
-                : 'border-white/30 bg-[#050506]/85 text-white hover:bg-white hover:text-black'
+                : 'border-white/25 bg-[#050506]/65 text-white hover:bg-white hover:text-black'
             }`}
-            aria-label="Alternar câmera 1ª e 3ª pessoa"
+            aria-label="Alternar tela cheia"
+            title="Modo Tela Cheia"
           >
-            <Eye className="h-4 w-4" />
-            <span className="whitespace-nowrap">
-              {settings.thirdPerson ? '3ª P.' : '1ª P.'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => handleUpdateSettings({ spatialAudio: !settings.spatialAudio })}
-            className="flex min-h-[40px] items-center gap-2 border border-white/30 bg-[#050506]/85 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white hover:text-black"
-            aria-label="Alternar áudio espacial"
-          >
-            {settings.spatialAudio ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
             <span className="hidden sm:inline whitespace-nowrap">
-              {settings.spatialAudio ? 'Áudio 3D' : 'Mudo'}
+              {isFullscreen ? 'Sair Tela' : 'Tela Cheia'}
             </span>
-          </button>
-
-          <button
-            type="button"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => setEditorOpen(true)}
-            className="flex min-h-[40px] items-center gap-1.5 border border-white/30 bg-[#050506]/85 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white hover:text-black"
-            aria-label="Abrir editor de níveis"
-          >
-            <Map className="h-4 w-4" />
-            <span className="hidden sm:inline whitespace-nowrap">Editor</span>
           </button>
 
           <button
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => setDockCollapsed((c) => !c)}
-            className={`flex min-h-[40px] items-center gap-1.5 border px-3 py-1.5 text-xs font-semibold transition-colors ${
+            className={`flex h-10 items-center gap-1.5 border px-2.5 text-xs font-semibold transition-colors ${
               !dockCollapsed
                 ? 'border-white bg-[#f4f4f0] text-[#050506]'
-                : 'border-white/30 bg-[#050506]/85 text-white hover:bg-white hover:text-black'
+                : 'border-white/25 bg-[#050506]/65 text-white hover:bg-white hover:text-black'
             }`}
             aria-label="Abrir ajustes"
           >
             <SlidersHorizontal className="h-4 w-4" />
-            <span className="whitespace-nowrap">Ajustes</span>
+            <span className="hidden sm:inline whitespace-nowrap">Ajustes</span>
           </button>
         </div>
       </header>
 
-      {/* Center Focus Dot, Locker Breath/Panic Bar & Contextual Prompts */}
+      {/* Auto-collapsing Mobile Objective Strip */}
+      {touchActive && hud.phase === 'playing' && objectiveVisible && (
+        <div className="pointer-events-none absolute top-14 left-3 right-3 z-10 border border-white/20 bg-[#050506]/82 px-3 py-1.5 text-[11px] leading-snug text-white/90">
+          {hud.objective}
+        </div>
+      )}
+
+      {/* Center Focus Dot, MiniDV Viewfinder, Locker Breath/Panic Bar & Contextual Prompts */}
       {hud.phase === 'playing' && (
         <>
+          {settings.graphicsMode === 'foundfootage' && (
+            <MiniDvViewfinder
+              elapsedSec={hud.elapsedSec}
+              shiftBelowObjective={touchActive && objectiveVisible}
+            />
+          )}
+
           {!hud.isHiding && (
             <div className="pointer-events-none absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2">
               <div className="h-1.5 w-1.5 rounded-full bg-white/85 mix-blend-difference" />
@@ -515,7 +513,7 @@ export default function App() {
               />
               <div className="absolute top-32 left-1 flex flex-wrap items-center gap-2 text-[10px] font-bold tracking-[0.2em] tabular-nums sm:top-36">
                 <span className={hud.sonarPulse > 0.15 ? 'text-[#ff4a40]' : 'text-[#5ef2ff]/95'}>
-                  SONAR ABISSAL · -420M · {formatTime(hud.elapsedSec)}
+                  SONAR TÁTICO · LINHA 04 · {formatTime(hud.elapsedSec)}
                 </span>
                 {hud.sonarProximity > 0.04 && (
                   <span className="border border-[#ff4a40]/80 bg-[#050506]/90 px-1.5 py-0.5 text-[9px] text-[#ff6b60]">
@@ -529,8 +527,37 @@ export default function App() {
           )}
 
           {hud.hint && (
-            <div className="pointer-events-none absolute top-36 left-1/2 z-10 -translate-x-1/2 border border-white/30 bg-[#050506]/90 px-3.5 py-1.5 text-center text-xs text-white">
+            <div className="pointer-events-none absolute top-24 left-1/2 z-10 max-w-[88vw] -translate-x-1/2 border border-white/30 bg-[#050506]/90 px-3.5 py-1.5 text-center text-xs text-white sm:top-32">
               {hud.hint}
+            </div>
+          )}
+
+          {/* Discreet Sprint Stamina Bar — visible ONLY while sprinting or recovering */}
+          {!hud.isHiding && (
+            <div
+              className={`pointer-events-none absolute bottom-5 left-1/2 z-10 flex w-36 -translate-x-1/2 flex-col items-center gap-1 transition-opacity duration-200 sm:bottom-6 sm:w-48 ${
+                hud.isSprinting || hud.staminaExhausted || hud.runStamina < 99
+                  ? 'opacity-100'
+                  : 'opacity-0'
+              }`}
+            >
+              {hud.staminaExhausted && (
+                <span className="text-[9px] font-bold tracking-[0.22em] text-[#ff4a40]">
+                  EXAUSTO
+                </span>
+              )}
+              <div className="h-[3px] w-full overflow-hidden bg-white/15">
+                <div
+                  className={`h-full transition-[width,background-color] duration-75 ${
+                    hud.staminaExhausted
+                      ? 'bg-[#ff3b30]'
+                      : hud.runStamina < 35
+                      ? 'bg-[#f3b644]'
+                      : 'bg-[#f4f4f0]'
+                  }`}
+                  style={{ width: `${hud.runStamina}%` }}
+                />
+              </div>
             </div>
           )}
 
@@ -591,6 +618,7 @@ export default function App() {
       {/* Mobile Touch Controls */}
       {hud.phase === 'playing' && touchActive && (
         <MobileControls
+          enemyEnabled={settings.enemyEnabled}
           flashlightOn={hud.flashlightOn}
           cameraOn={hud.cameraOn}
           crouching={hud.crouching}
@@ -606,6 +634,7 @@ export default function App() {
           canPeekDoor={hud.canPeekDoor}
           canLockDoor={hud.canLockDoor}
           doorLocked={hud.doorLocked}
+          staminaExhausted={hud.staminaExhausted}
           interactPrompt={hud.interactPrompt}
           onMove={handleTouchMove}
           onToggleFlashlight={handleToggleFlashlight}
@@ -636,6 +665,9 @@ export default function App() {
         onToggleRadio={handleToggleRadio}
         showTouchOverride={showTouchOverride}
         onToggleTouchOverride={handleToggleTouchOverride}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={handleToggleFullscreen}
+        onOpenEditor={() => setEditorOpen(true)}
         mobileLayout={touchActive && hud.phase === 'playing'}
       />
 
@@ -654,18 +686,17 @@ export default function App() {
                 : 'BLACKWOOD'}
             </h1>
             <p className="mt-1.5 text-xs tracking-[0.2em] text-[#5ef2ff]/80">
-              PLATAFORMA SUBMERSA -420M · TERROR ABISSAL
+              ESTAÇÃO DE METRÔ ABANDONADA · LINHA 04
             </p>
 
             {hud.phase === 'title' ? (
               <div className="mt-5 space-y-2.5 text-xs leading-relaxed text-white/85">
                 <p>
-                  A água sobe pelos corredores da Plataforma Abissal Blackwood. Use a Lente Sonar para rastrear pegadas e objetivos, cegue a criatura com o Flash Estroboscópico e silencie o Rádio AM quando ela estiver próxima.
+                  Explore as plataformas alagadas, trilhos e vagões da Estação Blackwood pela lente da sua filmadora MiniDV. Use a Lanterna para romper a escuridão e a Lente Sonar para localizar objetivos; alterne entre Found Footage, Padrão, PS1 e PS2 em Ajustes.
                 </p>
                 <div className="border-t border-white/15 pt-2.5 text-[11px] leading-relaxed text-white/75">
-                  <p>WASD mover · Shift correr · Q agachar (silencia passos na água e estilhaços)</p>
-                  <p>E interagir (comporta, armário, despertador, obstáculo) · T trancar · R / Dir. espiar</p>
-                  <p>C Lente Sonar · B Flash Estroboscópico · N Rádio AM · F Lanterna · G Frasco · X Armadilha · V 1ª/3ª P.</p>
+                  <p>WASD mover · Shift correr · Q agachar · E interagir · T trancar porta · R / Dir. espiar</p>
+                  <p>C Lente Sonar · B Flash · N Rádio AM · F Lanterna · G Frasco · X Armadilha</p>
                 </div>
               </div>
             ) : (
@@ -690,7 +721,7 @@ export default function App() {
               onClick={handleStartOrRetry}
               className="mt-6 min-h-[46px] w-full bg-[#f4f4f0] px-6 py-3 text-xs font-bold tracking-[0.16em] text-[#050506] transition-colors hover:bg-white active:scale-[0.99]"
             >
-              {hud.phase === 'title' ? 'EMERGIR NA CABINE 01' : 'TENTAR NOVAMENTE'}
+              {hud.phase === 'title' ? 'ENTRAR NA ESTAÇÃO' : 'TENTAR NOVAMENTE'}
             </button>
 
             <button

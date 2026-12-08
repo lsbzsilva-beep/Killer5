@@ -50,6 +50,9 @@ type ToolId =
   | 'iv'
   | 'window'
   | 'pipe'
+  | 'escalator'
+  | 'ticketMachine'
+  | 'routeMap'
   | 'waypoint'
   | 'player'
   | 'killer'
@@ -81,14 +84,17 @@ const TOOLS: ToolDef[] = [
   { id: 'battery', label: 'Bateria', group: 'mecanicas', accent: '#34d399' },
   { id: 'medkit', label: 'Kit Médico', group: 'mecanicas', accent: '#f87171' },
 
-  { id: 'lamp', label: 'Lâmpada Teto', group: 'cenário', accent: '#fde68a' },
-  { id: 'emergency', label: 'Luz Vermelha', group: 'cenário', accent: '#ff3b30' },
-  { id: 'gurney', label: 'Maca', group: 'cenário', accent: '#a1a1aa' },
-  { id: 'chair', label: 'Cadeira', group: 'cenário', accent: '#a1a1aa' },
-  { id: 'cabinet', label: 'Armário Méd.', group: 'cenário', accent: '#cbd5e1' },
-  { id: 'iv', label: 'Suporte Soro', group: 'cenário', accent: '#cbd5e1' },
-  { id: 'window', label: 'Janela', group: 'cenário', accent: '#bae6fd' },
-  { id: 'pipe', label: 'Cano Parede', group: 'cenário', accent: '#71717a' },
+  { id: 'lamp', label: 'Fluorescente', group: 'cenário', accent: '#fde68a' },
+  { id: 'emergency', label: 'Luz Túnel', group: 'cenário', accent: '#ff3b30' },
+  { id: 'gurney', label: 'Carrinho', group: 'cenário', accent: '#a1a1aa' },
+  { id: 'chair', label: 'Banco Metrô', group: 'cenário', accent: '#a1a1aa' },
+  { id: 'cabinet', label: 'Guichê', group: 'cenário', accent: '#cbd5e1' },
+  { id: 'iv', label: 'Catraca', group: 'cenário', accent: '#cbd5e1' },
+  { id: 'window', label: 'Grade Rua', group: 'cenário', accent: '#bae6fd' },
+  { id: 'pipe', label: 'Tubulação', group: 'cenário', accent: '#71717a' },
+  { id: 'escalator', label: 'Escada Rua', group: 'cenário', accent: '#facc15' },
+  { id: 'ticketMachine', label: 'Máq. Bilhete', group: 'cenário', accent: '#38bdf8' },
+  { id: 'routeMap', label: 'Mapa Linha 04', group: 'cenário', accent: '#60a5fa' },
 
   { id: 'player', label: 'Jogador', group: 'missao', accent: '#ffffff' },
   { id: 'killer', label: 'Assassino', group: 'missao', accent: '#ff3b30' },
@@ -504,13 +510,18 @@ export function LevelEditor({
           case 'cabinet':
           case 'iv':
           case 'window':
-          case 'pipe': {
+          case 'pipe':
+          case 'escalator':
+          case 'ticketMachine':
+          case 'routeMap': {
             next.props = next.props.filter((p) => !isItemInCell(p.x, p.z, gx, gz, p.rotY ?? 0));
-            const wallSnap = tool === 'window' || tool === 'pipe' || tool === 'cabinet';
+            const flushSnap = tool === 'escalator' || tool === 'ticketMachine' || tool === 'routeMap';
+            const wallSnap = flushSnap || tool === 'window' || tool === 'pipe' || tool === 'cabinet';
+            const offset = flushSnap ? 0.49 : 0.42;
             next.props.push({
               id: makeUid(tool),
-              x: wallSnap ? gx + 0.5 - dirX * 0.42 : gx + 0.5,
-              z: wallSnap ? gz + 0.5 - dirZ * 0.42 : gz + 0.5,
+              x: wallSnap ? gx + 0.5 - dirX * offset : gx + 0.5,
+              z: wallSnap ? gz + 0.5 - dirZ * offset : gz + 0.5,
               rotY,
               kind: tool,
             });
@@ -1428,6 +1439,12 @@ export function LevelEditor({
                               ? 'G'
                               : prop.kind === 'iv'
                               ? 'S'
+                              : prop.kind === 'escalator'
+                              ? 'E'
+                              : prop.kind === 'ticketMachine'
+                              ? 'T'
+                              : prop.kind === 'routeMap'
+                              ? 'L'
                               : 'P'}
                           </div>
                         )}

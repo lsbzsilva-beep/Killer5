@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
@@ -15,36 +14,33 @@ import {
   sanitizeLevelConfig,
 } from './mapData';
 import { SanatoriumTextures, createSanatoriumTextures } from './textures';
-import {
-  ColorDepthMode,
-  DitherMode,
-  DitherPalette,
-  DitherShader,
-  MIXED_5_COLORS,
-  PALETTE_COLORS,
-  applySoftwareBayerDither,
-  createBlueNoiseTexture,
-  setColorSrgbHex,
-} from './DitherPostProcess';
+import { DitherShader } from './DitherPostProcess';
 import {
   AlarmDecoyRig,
   BarricadeObstacleRig,
   CreatureRig,
   EmergencySconceRig,
+  ExitDirectionSignRig,
+  ExitDoorRig,
   FloorTrapRig,
   InteriorDoorRig,
   LockerRig,
-  PlayerRig,
+  PS1_SHADER_UNIFORMS,
   PowerBreakerRig,
+  TurnstileRig,
+  ViewmodelFlashlightRig,
+  applyPs1VertexSnap,
   createAlarmDecoy,
   createAsylumChair,
   createBarredWindow,
   createBarricadeObstacle,
+  createBlockedStairway,
   createBreakerBox,
   createBrokenGlassPatch,
   createCeilingLamp,
   createCreature,
   createEmergencySconce,
+  createExitDirectionSign,
   createExitDoor,
   createFlashlightBeamCone,
   createFloorStain,
@@ -52,34 +48,31 @@ import {
   createGlassBottleItem,
   createGurney,
   createHidingLocker,
-  createIVStand,
   createInteriorDoor,
+  createLitMetroMap,
   createMasterKeyItem,
   createMedicalCabinet,
   createPickupBox,
-  createPlayerCharacter,
   createPowerBreakerPanel,
+  createSubwayCar,
+  createSubwayColumn,
+  createSubwaySign,
+  createSubwayTrackStrip,
   createThrownBottleMesh,
+  createTicketMachine,
+  createTunnelPortal,
+  createTurnstileGate,
+  createViewmodelFlashlight,
   createWallArt,
   createWallPipeCluster,
   createWindowSilhouette,
   resetKillerAnimation,
-  resetPlayerAnimation,
 } from './models';
 import { SpatialHorrorAudio } from './SpatialAudio';
 
 export type GamePhase = 'title' | 'playing' | 'dead' | 'escaped';
+export type GraphicsMode = 'foundfootage' | 'modern' | 'ps1' | 'ps2';
 type KillerBrainState = 'search' | 'investigate' | 'chase';
-
-export interface SfxPopupSnapshot {
-  id: number;
-  text: string;
-  screenX: number;
-  screenY: number;
-  opacity: number;
-  accent: boolean;
-  tiltDeg: number;
-}
 
 export interface HudSnapshot {
   hp: number;
@@ -106,7 +99,6 @@ export interface HudSnapshot {
   doorLocked: boolean;
   peekingDoor: boolean;
   interactPrompt: string | null;
-  thirdPerson: boolean;
   waterLevelCm: number;
   flashCharges: number;
   maxFlashCharges: number;
@@ -115,17 +107,18 @@ export interface HudSnapshot {
   radioSignal: number;
   sonarPulse: number;
   sonarProximity: number;
-  sfxPopups: SfxPopupSnapshot[];
+  runStamina: number;
+  isSprinting: boolean;
+  staminaExhausted: boolean;
 }
 
 export interface EngineSettings {
-  ditherMode: DitherMode;
-  palette: DitherPalette;
-  colorDepth: ColorDepthMode;
   pixelScale: number;
+  filmGrain: boolean;
   lightBoost: number;
   spatialAudio: boolean;
-  thirdPerson: boolean;
+  graphicsMode: GraphicsMode;
+  enemyEnabled: boolean;
 }
 
 interface VirtualLight {
@@ -252,20 +245,45 @@ interface SpectralBeaconEntry {
   baseY: number;
 }
 
-interface SfxPopupEntry {
-  id: number;
-  text: string;
-  worldPos: THREE.Vector3;
-  life: number;
-  maxLife: number;
-  accent: boolean;
-  tiltDeg: number;
+interface TurnstileEntry {
+  id: string;
+  pos: THREE.Vector3;
+  armCenter: THREE.Vector3;
+  rotY: number;
+  rig: TurnstileRig;
+  state: 'locked' | 'unlocked' | 'broken';
+  animProgress: number;
+  barrierBox: ClosedDoorBox;
+}
+
+interface TunnelMistWisp {
+  mesh: THREE.Mesh;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  dirX: number;
+  phase: number;
+  speed: number;
+  baseYaw: number;
+  driftRange: number;
+  scaleX: number;
+  scaleY: number;
+}
+
+interface PipeSteamPlume {
+  mesh: THREE.Mesh;
+  originX: number;
+  originY: number;
+  originZ: number;
+  dirX: number;
+  dirZ: number;
+  phase: number;
+  speed: number;
 }
 
 // Pre-allocated scratch math helpers (zero GC in render loop)
 const _v1 = new THREE.Vector3();
 const _targetPos = new THREE.Vector3();
-const _projVec = new THREE.Vector3();
 
 function detectSoftwareWebGL(): boolean {
   const probeCanvas = document.createElement('canvas');
@@ -287,7 +305,6 @@ export class SanatoriumEngine {
   private ditherPass: ShaderPass | null = null;
   private isSoftwareGl: boolean;
   private textures: SanatoriumTextures;
-  private blueNoiseTex: THREE.DataTexture | null = null;
   private audio = new SpatialHorrorAudio();
 
   private level: LevelConfig;
@@ -330,6 +347,14 @@ export class SanatoriumEngine {
   private holdingBreath = false;
   private lockerPanic = 0;
   private breathStamina = 100;
+  private runStamina = 100;
+  private staminaExhausted = false;
+  private isSprintingNow = false;
+  private exhaustionBreathCooldown = 0;
+  private exhaustionVisual = 0;
+  private focusBlur = 0;
+  private focusTimer = 2.8;
+  private handheldRollSway = 0;
   private bottles = 0;
   private static readonly MAX_BOTTLES = 3;
   private traps = 0;
@@ -342,7 +367,16 @@ export class SanatoriumEngine {
   private interactPrompt: string | null = null;
   private doors: DoorEntry[] = [];
   private closedDoorBoxes: ClosedDoorBox[] = [];
+  private trainWallBoxes: ClosedDoorBox[] = [];
+  private solidObstacleBoxes: ClosedDoorBox[] = [];
   private doorGridLookup = new Map<number, DoorEntry>();
+  private turnstiles: TurnstileEntry[] = [];
+  private lockedTurnstileBoxes: ClosedDoorBox[] = [];
+  private exitDoorRig!: ExitDoorRig;
+  private exitSigns: { rig: ExitDirectionSignRig; seed: number }[] = [];
+  private tunnelMistWisps: TunnelMistWisp[] = [];
+  private pipeSteamPlumes: PipeSteamPlume[] = [];
+  private pipeSteamSoundTimer = 1.8;
 
   // Distractions, floor hazards, barricades & traps
   private thrownBottlePool: ThrownBottleEntry[] = [];
@@ -360,11 +394,11 @@ export class SanatoriumEngine {
   private desktopSprint = false;
 
   // Dynamic lights (fixed GPU pool prevents Three.js shader recompiles during gameplay)
-  private static readonly POINT_LIGHT_POOL_SIZE = 8;
+  private static readonly POINT_LIGHT_POOL_SIZE = 4;
   private pointLightPool: THREE.PointLight[] = [];
   private virtualLights: VirtualLight[] = [];
-  private _topScores = new Float64Array(8);
-  private _topLights: (VirtualLight | null)[] = [null, null, null, null, null, null, null, null];
+  private _topScores = new Float64Array(4);
+  private _topLights: (VirtualLight | null)[] = [null, null, null, null];
   private hemiLight!: THREE.HemisphereLight;
   private dirKeyLight!: THREE.DirectionalLight;
   private flashlight!: THREE.SpotLight;
@@ -389,18 +423,12 @@ export class SanatoriumEngine {
   private sawPlayerHide = false;
   private huntedLocker: LockerEntry | null = null;
 
-  // Playable 3rd-person survivor rig ("Character_27_HM" — Resident Evil over-the-shoulder)
-  private playerRig!: PlayerRig;
-  private playerBodyYaw = 0;
-  private playerWeightIdle = 1;
-  private playerWeightWalk = 0;
-  private playerWeightRun = 0;
-  private playerWeightCrouch = 0;
-  private playerWeightPistol = 0;
-  private playerWeightPistolBack = 0;
-  private playerLocoScale = 1;
-  private camDistSmooth = 1.48;
-  private camRightSmooth = 0.36;
+  // First-person handheld tactical flashlight viewmodel
+  private viewmodelFlashlight!: ViewmodelFlashlightRig;
+  private vmSwayX = 0;
+  private vmSwayY = 0;
+  private vmSprintTilt = 0;
+  private vmToggleKick = 0;
 
   // Killer AI ("Character_Killer_05" — tall upright stalker actively searching & hunting)
   private creatureRig!: CreatureRig;
@@ -452,13 +480,11 @@ export class SanatoriumEngine {
 
   private pickups: PickupEntry[] = [];
   private sparks: SparkParticle[] = [];
-  private dustPoints: THREE.Points | null = null;
-  private mistPoints: THREE.Points | null = null;
   private exitWorldPos = new THREE.Vector3();
 
   // Pillar 1: Rising abyssal floodwater
   private waterMesh: THREE.Mesh | null = null;
-  private waterLevel = 0.02;
+  private waterLevel = 0.038;
   private waterHintShown = false;
 
   // Pillar 2: Sonar Lens waves, spectral objective beacons & creature footprints
@@ -484,21 +510,15 @@ export class SanatoriumEngine {
   private radioBurstTimer = 0;
   private radioBetrayCooldown = 0;
 
-  // Pillar 5: 3D->2D Manga Onomatopoeia popups
-  private sfxPopupPool: SfxPopupEntry[] = [];
-  private nextSfxPopupId = 1;
-
   // Settings & callback
   private settings: EngineSettings = {
-    ditherMode: 'hatch',
-    palette: 'auto',
-    colorDepth: '5mixed',
     pixelScale: 1,
+    filmGrain: true,
     lightBoost: 1.05,
     spatialAudio: true,
-    thirdPerson: true,
+    graphicsMode: 'foundfootage',
+    enemyEnabled: false,
   };
-  private activePaletteKey: Exclude<DitherPalette, 'auto'> | null = null;
   private onHudUpdate: (snap: HudSnapshot) => void;
   private lastHudPush = 0;
 
@@ -529,7 +549,6 @@ export class SanatoriumEngine {
     this.playerPos.set(this.level.playerSpawn.x, 1.62, this.level.playerSpawn.z);
     this.yaw = this.level.playerSpawn.yaw;
     this.targetYaw = this.level.playerSpawn.yaw;
-    this.playerBodyYaw = this.level.playerSpawn.yaw;
     this.creaturePos.set(this.level.creatureSpawn.x, 0, this.level.creatureSpawn.z);
     this.killerTargetPos.copy(this.creaturePos);
     this.killerLastPos.copy(this.creaturePos);
@@ -547,9 +566,13 @@ export class SanatoriumEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.15;
     this.renderer.setPixelRatio(1);
-    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    const [rw, rh] = this.computeRenderSize(
+      container.clientWidth || window.innerWidth,
+      container.clientHeight || window.innerHeight,
+    );
+    this.renderer.setSize(rw, rh, false);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.domElement.style.display = 'block';
@@ -558,21 +581,40 @@ export class SanatoriumEngine {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x020203);
-    this.fogExp = new THREE.FogExp2(0x020203, 0.145);
+    this.scene.background = new THREE.Color(0x04070b);
+    this.fogExp = new THREE.FogExp2(0x04070b, 0.148);
     this.scene.fog = this.fogExp;
 
     const aspect = (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(68, aspect, 0.08, 48);
+    this.camera = new THREE.PerspectiveCamera(70, aspect, 0.14, 32);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
-    // Mandatory studio environment map via RoomEnvironment (kept very faint for deep shadows)
+    // Subtle dark subway reflection environment (muted strips so wet puddles only gleam softly, never glow gray)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const roomEnv = new RoomEnvironment();
-    this.scene.environment = pmrem.fromScene(roomEnv, 0.04).texture;
-    this.scene.environmentIntensity = 0.014;
-    roomEnv.dispose();
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x010204);
+    const stripGeo = new THREE.PlaneGeometry(10, 0.45);
+    const coldStripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.45, 0.58, 0.72), side: THREE.DoubleSide });
+    const warmStripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.52, 0.42, 0.28), side: THREE.DoubleSide });
+    const redBeaconMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.65, 0.08, 0.06), side: THREE.DoubleSide });
+    for (const [sx, sy, sz, mat] of [
+      [0, 6.5, -5, coldStripMat],
+      [0, 6.5, 5, warmStripMat],
+      [-8, 5.0, 0, coldStripMat],
+      [8, 5.0, 0, redBeaconMat],
+    ] as [number, number, number, THREE.MeshBasicMaterial][]) {
+      const m = new THREE.Mesh(stripGeo, mat);
+      m.position.set(sx, sy, sz);
+      m.lookAt(0, 0, 0);
+      envScene.add(m);
+    }
+    this.scene.environment = pmrem.fromScene(envScene, 0.06).texture;
+    this.scene.environmentIntensity = 0.025;
+    stripGeo.dispose();
+    coldStripMat.dispose();
+    warmStripMat.dispose();
+    redBeaconMat.dispose();
     pmrem.dispose();
 
     this.textures = createSanatoriumTextures(this.renderer);
@@ -617,29 +659,28 @@ export class SanatoriumEngine {
   }
 
   private makeStdMat(params: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial {
-    const mat = new THREE.MeshStandardMaterial(params);
-    if (this.isSoftwareGl) applySoftwareBayerDither(mat);
+    const mat = applyPs1VertexSnap(new THREE.MeshStandardMaterial(params));
     return this.trackMat(mat);
   }
 
   private buildLighting(): void {
-    // Near-abyssal indoor ambient fill so corridors collapse into pitch dark outside light cones
-    this.hemiLight = new THREE.HemisphereLight(0x283446, 0x08090c, 0.014);
+    // Low subterranean ambient so the environment genuinely depends on the flashlight
+    this.hemiLight = new THREE.HemisphereLight(0x28384c, 0x05070a, 0.018);
     this.scene.add(this.hemiLight);
 
-    this.dirKeyLight = new THREE.DirectionalLight(0xc2d0e6, 0.004);
+    this.dirKeyLight = new THREE.DirectionalLight(0x8aa2be, 0.006);
     this.dirKeyLight.position.set(12, 16, 10);
     this.scene.add(this.dirKeyLight);
 
-    // Focused tactical horror flashlight with crisp 1024 soft shadows + volumetric dust cone
-    this.flashlight = new THREE.SpotLight(0xfff0d4, 22.0, 21, Math.PI / 5.2, 0.45, 1.45);
+    // Focused high-throw tactical horror flashlight with optimized 512 soft shadows
+    this.flashlight = new THREE.SpotLight(0xfff1d8, 38.0, 26, Math.PI / 5.0, 0.42, 1.32);
     this.flashlight.castShadow = !this.isSoftwareGl;
-    this.flashlight.shadow.mapSize.set(1024, 1024);
+    this.flashlight.shadow.mapSize.set(512, 512);
     this.flashlight.shadow.camera.near = 0.16;
-    this.flashlight.shadow.camera.far = 21;
-    this.flashlight.shadow.bias = -0.0004;
-    this.flashlight.shadow.normalBias = 0.018;
-    this.flashlight.shadow.radius = 2.5;
+    this.flashlight.shadow.camera.far = 25;
+    this.flashlight.shadow.bias = -0.0005;
+    this.flashlight.shadow.normalBias = 0.02;
+    this.flashlight.shadow.radius = 2.0;
 
     this.flashlightTarget = new THREE.Object3D();
     this.scene.add(this.flashlight);
@@ -651,12 +692,12 @@ export class SanatoriumEngine {
     this.trackMat(this.flashlightBeamCone.material as THREE.Material);
     this.scene.add(this.flashlightBeamCone);
 
-    // Tight minimal spill right beside the player so peripheral threats remain hidden
-    this.flashlightBounce = new THREE.PointLight(0xffdfb8, 0.48, 3.2, 1.9);
+    // Subtle close bounce so player remains barely legible without lighting up the room
+    this.flashlightBounce = new THREE.PointLight(0xffdfb8, 0.22, 2.8, 2.0);
     this.scene.add(this.flashlightBounce);
 
-    // Wide-angle infrared camcorder illuminator
-    this.irFloodLight = new THREE.SpotLight(0xd4ffdc, 0.0, 18.5, Math.PI / 2.3, 0.8, 1.25);
+    // Wide-angle infrared sonar lens illuminator
+    this.irFloodLight = new THREE.SpotLight(0xd4ffdc, 0.0, 20.0, Math.PI / 2.2, 0.78, 1.25);
     this.irFloodLight.castShadow = false;
     this.scene.add(this.irFloodLight);
     this.irFloodLight.target = this.flashlightTarget;
@@ -723,32 +764,39 @@ export class SanatoriumEngine {
     const worldW = this.mapW * CELL_SIZE;
     const worldD = this.mapH * CELL_SIZE;
 
-    // Floor
+    // Wet concrete floor with physically grounded PBR puddle specular (fast single-pass, no mirror ghosting)
     const floorGeo = this.trackGeo(new THREE.PlaneGeometry(worldW, worldD));
     floorGeo.rotateX(-Math.PI / 2);
     const floorMat = this.makeStdMat({
       map: this.textures.floorMap,
       normalMap: this.textures.floorNormal,
-      normalScale: new THREE.Vector2(1.1, 1.1),
+      normalScale: new THREE.Vector2(1.0, 1.0),
       roughnessMap: this.textures.floorRoughness,
-      roughness: 0.95,
+      roughness: 0.78,
       metalness: 0.08,
+      envMapIntensity: 0.65,
     });
     const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.position.set(worldW / 2, 0, worldD / 2);
     floor.receiveShadow = true;
     this.scene.add(floor);
 
-    // Pillar 1: Rising abyssal brine floodwater plane across deck corridors
+    // Pillar 1: Rising abyssal brine floodwater plane (cleanly offset above floor decals/ballast)
     const waterGeo = this.trackGeo(new THREE.PlaneGeometry(worldW, worldD));
     waterGeo.rotateX(-Math.PI / 2);
     const waterMat = this.makeStdMat({
-      color: 0x0d2b38,
-      roughness: 0.09,
-      metalness: 0.44,
+      color: 0x051018,
+      normalMap: this.textures.floorNormal,
+      normalScale: new THREE.Vector2(0.32, 0.32),
+      roughness: 0.14,
+      metalness: 0.14,
+      envMapIntensity: 0.55,
       transparent: true,
-      opacity: 0.54,
+      opacity: 0.28,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     this.waterMesh = new THREE.Mesh(waterGeo, waterMat);
     this.waterMesh.position.set(worldW / 2, this.waterLevel, worldD / 2);
@@ -796,6 +844,9 @@ export class SanatoriumEngine {
       color: 0x26282c,
       roughness: 0.85,
       metalness: 0.18,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     const plinthInst = new THREE.InstancedMesh(plinthGeo, plinthMat, wallCount);
     plinthInst.receiveShadow = true;
@@ -811,7 +862,7 @@ export class SanatoriumEngine {
         dummy.updateMatrix();
         wallInst.setMatrixAt(idx, dummy.matrix);
 
-        dummy.position.set(wx, 0.08, wz);
+        dummy.position.set(wx, 0.086, wz);
         dummy.updateMatrix();
         plinthInst.setMatrixAt(idx, dummy.matrix);
         idx++;
@@ -896,6 +947,256 @@ export class SanatoriumEngine {
       this.scene.add(pipeInst);
     }
     dummy.rotation.set(0, 0, 0);
+
+    // Abandoned Subway Track Beds along BOTH North (z=6) and South (z=13) Railway Bays
+    const curbMat = this.makeStdMat({
+      color: 0xc2932a,
+      roughness: 0.65,
+      metalness: 0.12,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const tunnelMistGeo = this.trackGeo(new THREE.PlaneGeometry(1.9, 1.45));
+    const tunnelMistMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        map: this.textures.mistWispMap,
+        transparent: true,
+        opacity: 0.27,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: true,
+      }),
+    );
+    const groundMistGeo = this.trackGeo(new THREE.PlaneGeometry(3.2, 2.5));
+    groundMistGeo.rotateX(-Math.PI / 2);
+    const groundMistMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        map: this.textures.mistWispMap,
+        color: 0xb7c6d4,
+        transparent: true,
+        opacity: 0.17,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: true,
+      }),
+    );
+
+    const drainPositions: { x: number; z: number }[] = [];
+    const trackRows = this.level.trackRows ?? [6, 10];
+    for (let ti = 0; ti < trackRows.length; ti++) {
+      const trackZ = trackRows[ti];
+      if (trackZ < 1 || trackZ >= this.mapH - 1) continue;
+      let spanStart = -1;
+      for (let x = 1; x <= this.mapW - 1; x++) {
+        const walkable = x < this.mapW - 1 && !isWallAtGrid(x, trackZ, this.level.rows);
+        if (walkable && spanStart === -1) {
+          spanStart = x;
+        } else if (!walkable && spanStart !== -1) {
+          const spanLen = x - spanStart;
+          if (spanLen >= 3) {
+            const centerX = (spanStart + spanLen * 0.5) * CELL_SIZE;
+            const centerZ = (trackZ + 0.5) * CELL_SIZE;
+            const trackGroup = createSubwayTrackStrip(this.textures, this.isSoftwareGl, spanLen, CELL_SIZE);
+            trackGroup.position.set(centerX, 0, centerZ);
+            this.scene.add(trackGroup);
+
+            // Dark Railway Tunnel End Portals + Red End Markers + Dense Creeping Mist
+            const westPortalX = spanStart * CELL_SIZE + 0.04;
+            const eastPortalX = x * CELL_SIZE - 0.04;
+            const westPortal = createTunnelPortal(this.textures, this.isSoftwareGl);
+            westPortal.position.set(westPortalX, 0, centerZ);
+            westPortal.rotation.y = Math.PI / 2;
+            this.scene.add(westPortal);
+
+            const eastPortal = createTunnelPortal(this.textures, this.isSoftwareGl);
+            eastPortal.position.set(eastPortalX, 0, centerZ);
+            eastPortal.rotation.y = -Math.PI / 2;
+            this.scene.add(eastPortal);
+
+            this.virtualLights.push(
+              {
+                pos: new THREE.Vector3(westPortalX + 0.65, 2.35, centerZ),
+                color: 0xff2c20,
+                distance: 4.8,
+                decay: 1.8,
+                intensity: 0.78,
+              },
+              {
+                pos: new THREE.Vector3(eastPortalX - 0.65, 2.35, centerZ),
+                color: 0xff2c20,
+                distance: 4.8,
+                decay: 1.8,
+                intensity: 0.78,
+              },
+            );
+
+            for (const mouth of [
+              { x: westPortalX + 0.45, dirX: 1 },
+              { x: eastPortalX - 0.45, dirX: -1 },
+            ]) {
+              for (let k = 0; k < 8; k++) {
+                const wispMesh = new THREE.Mesh(tunnelMistGeo, tunnelMistMat);
+                const baseYaw = Math.PI * 0.5 + (k % 2 === 0 ? 0.36 : -0.36);
+                const baseY = 0.52 + (k % 4) * 0.22;
+                const baseZ = centerZ + ((k % 3) - 1) * 0.36;
+                wispMesh.position.set(mouth.x, baseY, baseZ);
+                wispMesh.rotation.y = baseYaw;
+                wispMesh.renderOrder = 3;
+                this.scene.add(wispMesh);
+                this.tunnelMistWisps.push({
+                  mesh: wispMesh,
+                  baseX: mouth.x,
+                  baseY,
+                  baseZ,
+                  dirX: mouth.dirX,
+                  phase: k / 8,
+                  speed: 0.13 + (k % 3) * 0.035,
+                  baseYaw,
+                  driftRange: 3.1,
+                  scaleX: 0.85,
+                  scaleY: 0.55,
+                });
+              }
+            }
+
+            // Ground-hugging mist drifts sweeping across the open tracks
+            for (let mx = spanStart + 1.5; mx < x - 1; mx += 2.6) {
+              const mistPatch = new THREE.Mesh(groundMistGeo, groundMistMat);
+              const px = mx * CELL_SIZE;
+              const py = 0.3 + ((Math.round(mx) % 3) * 0.1);
+              mistPatch.position.set(px, py, centerZ);
+              mistPatch.renderOrder = 3;
+              this.scene.add(mistPatch);
+              this.tunnelMistWisps.push({
+                mesh: mistPatch,
+                baseX: px,
+                baseY: py,
+                baseZ: centerZ,
+                dirX: ti % 2 === 0 ? 1 : -1,
+                phase: (mx - spanStart) / Math.max(1, spanLen),
+                speed: 0.065,
+                baseYaw: 0,
+                driftRange: 1.65,
+                scaleX: 1.15,
+                scaleY: 1.0,
+              });
+            }
+
+            // Platform tactile yellow warning curbs bordering the tracks (raised clear of floor y=0)
+            const curbGeo = this.trackGeo(new THREE.BoxGeometry(spanLen * CELL_SIZE, 0.025, 0.14));
+            for (const czOff of [-CELL_SIZE * 0.52, CELL_SIZE * 0.52]) {
+              const curb = new THREE.Mesh(curbGeo, curbMat);
+              curb.position.set(centerX, 0.018, centerZ + czOff);
+              curb.receiveShadow = true;
+              this.scene.add(curb);
+            }
+
+            // Riveted Steel Subway Platform Columns along the Central Island Platform edges
+            for (let cx = spanStart + 1; cx < x - 1; cx += 4) {
+              const preferSouthSide = ti === 0 && !isWallAtGrid(cx, trackZ + 1, this.level.rows);
+              const preferNorthSide = ti > 0 && !isWallAtGrid(cx, trackZ - 1, this.level.rows);
+              const colZ = preferSouthSide ? trackZ + 1 : preferNorthSide ? trackZ - 1 : trackZ - 1;
+              const zFraction = preferSouthSide ? 0.28 : 0.72;
+              if (!isWallAtGrid(cx, colZ, this.level.rows)) {
+                const colX = (cx + 0.5) * CELL_SIZE;
+                const colWorldZ = (colZ + zFraction) * CELL_SIZE;
+                const col = createSubwayColumn(this.textures, this.isSoftwareGl);
+                col.position.set(colX, 0, colWorldZ);
+                this.scene.add(col);
+                this.registerRotatedObstacle(colX, colWorldZ, 0.23, 0.23, 0);
+              }
+              if ((cx - spanStart) % 4 === 1 && !isWallAtGrid(cx, colZ, this.level.rows)) {
+                drainPositions.push({
+                  x: (cx + 0.5) * CELL_SIZE,
+                  z: (colZ + (preferSouthSide ? 0.68 : 0.32)) * CELL_SIZE,
+                });
+              }
+            }
+          }
+          spanStart = -1;
+        }
+      }
+    }
+
+    // Expanded drifting low mist across Central Island Platform & Open West Concourse (clear inside small rooms)
+    const openMistZones = [
+      { x0: 7.5, x1: 19.5, z0: 7.5, z1: 9.6, stepX: 3.0, stepZ: 1.9 },
+      { x0: 2.0, x1: 5.0, z0: 5.6, z1: 9.8, stepX: 2.4, stepZ: 2.0 },
+    ];
+    for (const zone of openMistZones) {
+      for (let mz = zone.z0; mz <= zone.z1; mz += zone.stepZ) {
+        for (let mx = zone.x0; mx <= zone.x1; mx += zone.stepX) {
+          const gx = Math.floor(mx);
+          const gz = Math.floor(mz);
+          if (gx < 1 || gz < 1 || gx >= this.mapW - 1 || gz >= this.mapH - 1) continue;
+          if (isWallAtGrid(gx, gz, this.level.rows)) continue;
+          const mistMesh = new THREE.Mesh(groundMistGeo, groundMistMat);
+          const wx = mx * CELL_SIZE;
+          const wz = mz * CELL_SIZE;
+          const py = 0.24 + ((gx + gz) % 3) * 0.08;
+          mistMesh.position.set(wx, py, wz);
+          mistMesh.renderOrder = 3;
+          this.scene.add(mistMesh);
+          this.tunnelMistWisps.push({
+            mesh: mistMesh,
+            baseX: wx,
+            baseY: py,
+            baseZ: wz,
+            dirX: (gx + gz) % 2 === 0 ? 1 : -1,
+            phase: ((mx * 0.37 + mz * 0.61) % 1),
+            speed: 0.055,
+            baseYaw: 0,
+            driftRange: 1.35,
+            scaleX: 1.05,
+            scaleY: 0.92,
+          });
+        }
+      }
+    }
+
+    // Instanced cast-iron recessed floor drain grates along platforms
+    if (drainPositions.length > 0) {
+      const drainGeo = this.trackGeo(new THREE.BoxGeometry(0.46, 0.014, 0.46));
+      const drainMat = this.makeStdMat({
+        map: this.textures.metalMap,
+        roughnessMap: this.textures.metalRoughness,
+        color: 0x262b30,
+        roughness: 0.45,
+        metalness: 0.88,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const drainInst = new THREE.InstancedMesh(drainGeo, drainMat, drainPositions.length);
+      drainInst.receiveShadow = true;
+      drainPositions.forEach((dp, i) => {
+        dummy.position.set(dp.x, 0.009, dp.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        drainInst.setMatrixAt(i, dummy.matrix);
+      });
+      drainInst.instanceMatrix.needsUpdate = true;
+      drainInst.computeBoundingSphere();
+      this.scene.add(drainInst);
+    }
+
+    // Hanging Enameled Subway Station Overhead Signs ("ESTAÇÃO BLACKWOOD · LINHA 04")
+    const signSpots = [
+      { gx: 3, gz: 7, rotY: Math.PI / 2 },
+      { gx: 9, gz: 2, rotY: Math.PI / 2 },
+      { gx: 8, gz: 8, rotY: 0 },
+      { gx: 15, gz: 8, rotY: 0 },
+      { gx: 18, gz: 14, rotY: Math.PI / 2 },
+    ];
+    for (const sp of signSpots) {
+      if (sp.gx < this.mapW && sp.gz < this.mapH && !isWallAtGrid(sp.gx, sp.gz, this.level.rows)) {
+        const sign = createSubwaySign(this.textures, this.isSoftwareGl);
+        sign.position.set((sp.gx + 0.5) * CELL_SIZE, 0, (sp.gz + 0.5) * CELL_SIZE);
+        sign.rotation.y = sp.rotY;
+        this.scene.add(sign);
+      }
+    }
   }
 
   private buildPropsAndActors(): void {
@@ -933,6 +1234,52 @@ export class SanatoriumEngine {
       this.doors.push(entry);
       this.doorGridLookup.set(dp.gridZ * this.mapW + dp.gridX, entry);
     }
+
+    // Walkable Abandoned Subway Train Cars ("Vagões de Metrô") parked on Tracks 01 & 02
+    const trainLampPositions: THREE.Vector3[] = [];
+    for (const tc of this.level.trainCars ?? []) {
+      const carRig = createSubwayCar(this.textures, this.isSoftwareGl, tc.lengthCells, CELL_SIZE);
+      const wx = tc.x * CELL_SIZE;
+      const wz = tc.z * CELL_SIZE;
+      carRig.group.position.set(wx, 0, wz);
+      this.scene.add(carRig.group);
+
+      for (const box of carRig.localWallBoxes) {
+        this.trainWallBoxes.push({
+          minX: wx + box.minX,
+          maxX: wx + box.maxX,
+          minZ: wz + box.minZ,
+          maxZ: wz + box.maxZ,
+        });
+      }
+
+      const carLightPos = new THREE.Vector3(
+        wx + carRig.interiorLightOffset.x,
+        carRig.interiorLightOffset.y,
+        wz + carRig.interiorLightOffset.z,
+      );
+      const carVLight: VirtualLight = {
+        pos: carLightPos,
+        color: 0xaad4f5,
+        distance: 7.2,
+        decay: 1.85,
+        intensity: 0.72,
+      };
+      this.virtualLights.push(carVLight);
+      trainLampPositions.push(carLightPos);
+      this.lamps.push({
+        vLight: carVLight,
+        bulbMat: carRig.bulbMat,
+        pos: carLightPos,
+        seed: wx * 0.71 + wz * 1.13,
+        baseIntensity: 0.72,
+        baseColor: 0xaad4f5,
+        currentIntensity: 0.72,
+        bursted: false,
+        burstTimer: 0,
+      });
+      this.lampIntensities.push(1.0);
+    }
     this.syncClosedDoorBoxes();
 
     // Wind-up Mechanical Alarm Decoys
@@ -942,6 +1289,7 @@ export class SanatoriumEngine {
       const wz = ap.z * CELL_SIZE;
       rig.group.position.set(wx, 0, wz);
       this.scene.add(rig.group);
+      this.registerRotatedObstacle(wx, wz, 0.2, 0.2, 0);
       this.alarms.push({
         id: ap.id,
         rig,
@@ -1034,8 +1382,8 @@ export class SanatoriumEngine {
       });
     }
 
-    // Ceiling Lamps + Virtual Flickering PointLights (contrast cold clinical vs dying amber)
-    const lampWorldPositions: THREE.Vector3[] = [];
+    // Ceiling Lamps + Virtual Flickering PointLights (dimmer so dark areas genuinely require the flashlight)
+    const lampWorldPositions: THREE.Vector3[] = [...trainLampPositions];
     this.level.lamps.forEach((lp, i) => {
       const { group, bulbMat } = createCeilingLamp(this.textures, this.isSoftwareGl);
       const wx = lp.x * CELL_SIZE;
@@ -1045,14 +1393,14 @@ export class SanatoriumEngine {
 
       const isColdTube = i % 2 === 1;
       const baseColor = isColdTube ? 0xc2daf2 : 0xffcb94;
-      const baseIntensity = isColdTube ? 1.55 : 1.35;
+      const baseIntensity = isColdTube ? 0.85 : 0.72;
       bulbMat.emissive.setHex(baseColor);
 
       const pos = new THREE.Vector3(wx, WALL_HEIGHT - 0.65, wz);
       const vLight: VirtualLight = {
         pos,
         color: baseColor,
-        distance: 7.0,
+        distance: 6.6,
         decay: 1.85,
         intensity: baseIntensity,
       };
@@ -1089,9 +1437,9 @@ export class SanatoriumEngine {
       const vLight: VirtualLight = {
         pos: lightPos,
         color: 0xff281c,
-        distance: 5.8,
-        decay: 1.75,
-        intensity: 1.15,
+        distance: 6.4,
+        decay: 1.7,
+        intensity: 2.1,
       };
       this.virtualLights.push(vLight);
       this.emergencyLights.push({
@@ -1101,44 +1449,127 @@ export class SanatoriumEngine {
       });
     });
 
-    // Corridor furniture, medical props, barred windows & wall pipes
+    // Subway platform benches, maintenance carts, turnstiles, blocked stairways, ticket kiosks, route maps & leaking steam pipes
     const pipeWorldPositions: THREE.Vector3[] = [];
+    const steamPlumeGeo = this.trackGeo(new THREE.PlaneGeometry(0.85, 0.85));
+    const steamPlumeMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        map: this.textures.mistWispMap,
+        color: 0xd4e2ee,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        fog: true,
+      }),
+    );
+
     for (const prop of this.level.props) {
       const wx = prop.x * CELL_SIZE;
       const wz = prop.z * CELL_SIZE;
+      const rot = prop.rotY ?? 0;
+      const fwdX = Math.sin(rot);
+      const fwdZ = Math.cos(rot);
       let group: THREE.Group;
       if (prop.kind === 'chair') {
         group = createAsylumChair(this.textures, this.isSoftwareGl);
+        this.registerRotatedObstacle(wx, wz, 0.58, 0.24, rot);
       } else if (prop.kind === 'gurney') {
         group = createGurney(this.textures, this.isSoftwareGl);
+        this.registerRotatedObstacle(wx, wz, 0.4, 0.82, rot);
       } else if (prop.kind === 'iv') {
-        group = createIVStand(this.textures, this.isSoftwareGl);
+        const turnRig = createTurnstileGate(this.textures, this.isSoftwareGl);
+        group = turnRig.group;
+        this.registerRotatedObstacle(wx, wz, 0.16, 0.45, rot);
+        const armCx = wx + Math.cos(rot) * 0.44;
+        const armCz = wz - Math.sin(rot) * 0.44;
+        const cRot = Math.abs(Math.cos(rot));
+        const sRot = Math.abs(Math.sin(rot));
+        const bExtX = 0.3 * cRot + 0.34 * sRot;
+        const bExtZ = 0.3 * sRot + 0.34 * cRot;
+        this.turnstiles.push({
+          id: prop.id,
+          pos: new THREE.Vector3(wx, 0, wz),
+          armCenter: new THREE.Vector3(armCx, 0, armCz),
+          rotY: rot,
+          rig: turnRig,
+          state: 'locked',
+          animProgress: 0,
+          barrierBox: {
+            minX: armCx - bExtX,
+            maxX: armCx + bExtX,
+            minZ: armCz - bExtZ,
+            maxZ: armCz + bExtZ,
+          },
+        });
       } else if (prop.kind === 'cabinet') {
         group = createMedicalCabinet(this.textures, this.isSoftwareGl);
+        this.registerRotatedObstacle(wx, wz, 0.44, 0.22, rot);
+      } else if (prop.kind === 'escalator') {
+        group = createBlockedStairway(this.textures, this.isSoftwareGl);
+        this.registerRotatedObstacle(wx + fwdX * 0.56, wz + fwdZ * 0.56, 0.72, 0.56, rot);
+      } else if (prop.kind === 'ticketMachine') {
+        group = createTicketMachine(this.textures, this.isSoftwareGl);
+        this.registerRotatedObstacle(wx + fwdX * 0.26, wz + fwdZ * 0.26, 0.37, 0.25, rot);
+        this.virtualLights.push({
+          pos: new THREE.Vector3(wx + fwdX * 0.7, 1.42, wz + fwdZ * 0.7),
+          color: 0x62deff,
+          distance: 4.2,
+          decay: 1.85,
+          intensity: 0.65,
+        });
+      } else if (prop.kind === 'routeMap') {
+        group = createLitMetroMap(this.textures, this.isSoftwareGl);
+        this.virtualLights.push({
+          pos: new THREE.Vector3(wx + fwdX * 0.55, 1.65, wz + fwdZ * 0.55),
+          color: 0xbfe8ff,
+          distance: 4.5,
+          decay: 1.85,
+          intensity: 0.7,
+        });
       } else if (prop.kind === 'window') {
         group = createBarredWindow(this.textures, this.isSoftwareGl);
-        const rot = prop.rotY ?? 0;
         const msLight: VirtualLight = {
-          pos: new THREE.Vector3(wx + Math.sin(rot) * 0.55, 1.75, wz + Math.cos(rot) * 0.55),
-          color: 0xdce6f5,
-          distance: 5.0,
-          decay: 1.8,
-          intensity: 0.95,
+          pos: new THREE.Vector3(wx + fwdX * 0.55, 1.75, wz + fwdZ * 0.55),
+          color: 0x6b93c4,
+          distance: 5.8,
+          decay: 1.7,
+          intensity: 1.7,
         };
         this.virtualLights.push(msLight);
         this.moonSpills.push(msLight);
       } else if (prop.kind === 'breaker') {
         group = createBreakerBox(this.textures, this.isSoftwareGl);
+        this.registerRotatedObstacle(wx, wz, 0.24, 0.12, rot);
       } else {
         group = createWallPipeCluster(this.textures, this.isSoftwareGl);
-        pipeWorldPositions.push(new THREE.Vector3(wx, 1.4, wz));
+        const pipePos = new THREE.Vector3(wx + fwdX * 0.22, 1.45, wz + fwdZ * 0.22);
+        pipeWorldPositions.push(pipePos);
+        for (let sp = 0; sp < 3; sp++) {
+          const steamMesh = new THREE.Mesh(steamPlumeGeo, steamPlumeMat);
+          steamMesh.position.copy(pipePos);
+          steamMesh.rotation.y = rot + (sp - 1) * 0.42;
+          steamMesh.renderOrder = 3;
+          this.scene.add(steamMesh);
+          this.pipeSteamPlumes.push({
+            mesh: steamMesh,
+            originX: pipePos.x,
+            originY: pipePos.y,
+            originZ: pipePos.z,
+            dirX: fwdX,
+            dirZ: fwdZ,
+            phase: sp / 3,
+            speed: 0.46 + sp * 0.08,
+          });
+        }
       }
       group.position.set(wx, 0, wz);
       if (prop.rotY) group.rotation.y = prop.rotY;
       this.scene.add(group);
     }
+    this.syncTurnstileBoxes();
 
-    // Master Key Pedestal / Desk & Key in Archive Room
+    // Master Key Pedestal / Desk & Key in Ticket Booth
     const pedestal = this.trackGeo(new THREE.BoxGeometry(0.68, 0.56, 0.52));
     const pedMat = this.makeStdMat({ color: 0x3b352e, roughness: 0.88, metalness: 0.08 });
     const pedMesh = new THREE.Mesh(pedestal, pedMat);
@@ -1146,6 +1577,7 @@ export class SanatoriumEngine {
     pedMesh.castShadow = !this.isSoftwareGl;
     pedMesh.receiveShadow = true;
     this.scene.add(pedMesh);
+    this.registerRotatedObstacle(this.level.keySpawn.x, this.level.keySpawn.z, 0.34, 0.26, 0);
 
     this.keyMesh = createMasterKeyItem(this.textures, this.isSoftwareGl);
     this.keyMesh.position.set(this.level.keySpawn.x, this.level.keySpawn.y, this.level.keySpawn.z);
@@ -1157,7 +1589,7 @@ export class SanatoriumEngine {
     this.breakerRig.group.rotation.y = this.level.breakerPanelPos.rotY;
     this.scene.add(this.breakerRig.group);
 
-    // Hideable Steel Lockers along Rooms & Corridors
+    // Hideable Steel Lockers along Rooms & Corridors (with solid collision!)
     for (const lp of this.level.lockers) {
       const rig = createHidingLocker(this.textures, this.isSoftwareGl);
       const wx = lp.x * CELL_SIZE;
@@ -1165,6 +1597,7 @@ export class SanatoriumEngine {
       rig.group.position.set(wx, 0, wz);
       rig.group.rotation.y = lp.rotY;
       this.scene.add(rig.group);
+      this.registerRotatedObstacle(wx, wz, 0.4, 0.32, lp.rotY);
 
       const fwdX = Math.sin(lp.rotY);
       const fwdZ = Math.cos(lp.rotY);
@@ -1196,38 +1629,39 @@ export class SanatoriumEngine {
     this.corridorSilhouette.visible = false;
     this.scene.add(this.corridorSilhouette);
 
-    // Wall Posters & Charcoal Madness Graffiti
+    // Wall Posters & Charcoal Madness Graffiti (standoff + polygonOffset prevent Z-fighting)
     for (const art of this.level.wallArt) {
       const mesh = createWallArt(art.kind, this.textures, this.isSoftwareGl);
       const wx = art.x * CELL_SIZE;
       const wz = art.z * CELL_SIZE;
       mesh.position.set(
-        wx + Math.sin(art.rotY) * 0.02,
+        wx + Math.sin(art.rotY) * 0.028,
         mesh.position.y,
-        wz + Math.cos(art.rotY) * 0.02,
+        wz + Math.cos(art.rotY) * 0.028,
       );
       mesh.rotation.y = art.rotY;
       this.scene.add(mesh);
     }
 
-    // Wet Viscous Floor Stains / Drag Trails
+    // Wet Viscous Floor Stains / Drag Trails (cleanly separated Y layer)
     for (const st of this.level.floorStains) {
       const stain = createFloorStain(this.textures, this.isSoftwareGl, st.scale);
-      stain.position.set(st.x * CELL_SIZE, 0.012, st.z * CELL_SIZE);
+      stain.position.set(st.x * CELL_SIZE, 0.008, st.z * CELL_SIZE);
       stain.rotation.y = st.rotY;
       this.scene.add(stain);
     }
 
-    // Instanced Scattered Clinical Papers on Corridor Floors
+    // Instanced Scattered Station Papers on Floors
     const paperGeo = this.trackGeo(new THREE.PlaneGeometry(0.24, 0.31));
     paperGeo.rotateX(-Math.PI / 2);
     const paperMat = this.makeStdMat({
       map: this.textures.paperMap,
       roughness: 0.88,
       metalness: 0.02,
+      depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     const paperSpots: { x: number; z: number; rot: number; sc: number }[] = [];
     for (let z = 1; z < this.mapH - 1; z++) {
@@ -1260,65 +1694,6 @@ export class SanatoriumEngine {
       paperInst.computeBoundingSphere();
       this.scene.add(paperInst);
     }
-
-    // Atmospheric Drifting Dust Motes & Low-Lying Floor Cold Mist across corridors
-    const dustCount = 340;
-    const dustPos = new Float32Array(dustCount * 3);
-    let dIdx = 0;
-    let tries = 0;
-    while (dIdx < dustCount && tries < 2400) {
-      tries++;
-      const gx = 1 + Math.floor(Math.random() * (this.mapW - 2));
-      const gz = 1 + Math.floor(Math.random() * (this.mapH - 2));
-      if (isWallAtGrid(gx, gz, this.level.rows)) continue;
-      dustPos[dIdx * 3] = (gx + Math.random()) * CELL_SIZE;
-      dustPos[dIdx * 3 + 1] = 0.2 + Math.random() * (WALL_HEIGHT - 0.45);
-      dustPos[dIdx * 3 + 2] = (gz + Math.random()) * CELL_SIZE;
-      dIdx++;
-    }
-    const dustGeo = this.trackGeo(new THREE.BufferGeometry());
-    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos.subarray(0, dIdx * 3), 3));
-    const dustMat = this.trackMat(
-      new THREE.PointsMaterial({
-        map: this.textures.dustMoteMap,
-        color: 0xe6e6dc,
-        size: 0.062,
-        transparent: true,
-        opacity: 0.6,
-        depthWrite: false,
-      }),
-    );
-    this.dustPoints = new THREE.Points(dustGeo, dustMat);
-    this.scene.add(this.dustPoints);
-
-    const mistCount = 150;
-    const mistPos = new Float32Array(mistCount * 3);
-    let mIdx = 0;
-    let mTries = 0;
-    while (mIdx < mistCount && mTries < 1600) {
-      mTries++;
-      const gx = 1 + Math.floor(Math.random() * (this.mapW - 2));
-      const gz = 1 + Math.floor(Math.random() * (this.mapH - 2));
-      if (isWallAtGrid(gx, gz, this.level.rows)) continue;
-      mistPos[mIdx * 3] = (gx + 0.15 + Math.random() * 0.7) * CELL_SIZE;
-      mistPos[mIdx * 3 + 1] = 0.14 + Math.random() * 0.34;
-      mistPos[mIdx * 3 + 2] = (gz + 0.15 + Math.random() * 0.7) * CELL_SIZE;
-      mIdx++;
-    }
-    const mistGeo = this.trackGeo(new THREE.BufferGeometry());
-    mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPos.subarray(0, mIdx * 3), 3));
-    const mistMat = this.trackMat(
-      new THREE.PointsMaterial({
-        map: this.textures.mistWispMap,
-        color: 0x9aa8b8,
-        size: 1.35,
-        transparent: true,
-        opacity: 0.18,
-        depthWrite: false,
-      }),
-    );
-    this.mistPoints = new THREE.Points(mistGeo, mistMat);
-    this.scene.add(this.mistPoints);
 
     // Pickups (Battery + Medkit + Collectible Glass Bottles + Improvised Floor Traps)
     for (const pk of this.level.pickups) {
@@ -1369,22 +1744,37 @@ export class SanatoriumEngine {
       });
     }
 
-    // Reinforced Exit Door
-    const exitDoor = createExitDoor(this.textures, this.isSoftwareGl);
-    exitDoor.position.set(this.level.exitDoorCell.x * CELL_SIZE, 0, this.level.exitDoorCell.z * CELL_SIZE);
-    if (this.level.exitDoorCell.rotY) exitDoor.rotation.y = this.level.exitDoorCell.rotY;
-    this.scene.add(exitDoor);
+    // Reinforced Exit Door + Flickering Backlit Exit Direction Signs
+    this.exitDoorRig = createExitDoor(this.textures, this.isSoftwareGl);
+    this.exitDoorRig.group.position.set(
+      this.level.exitDoorCell.x * CELL_SIZE,
+      0,
+      this.level.exitDoorCell.z * CELL_SIZE,
+    );
+    if (this.level.exitDoorCell.rotY) {
+      this.exitDoorRig.group.rotation.y = this.level.exitDoorCell.rotY;
+    }
+    this.scene.add(this.exitDoorRig.group);
 
-    // Playable 3rd-Person Survivor ("Character_27_HM")
-    this.playerRig = createPlayerCharacter(this.textures, this.isSoftwareGl, () => {
-      if (!this.isSoftwareGl && !this.disposed) {
-        this.renderer.compile(this.scene, this.camera);
+    const exitSignSpots = [
+      { gx: 15, gz: 13, rotY: Math.PI / 2, seed: 1.4 },
+      { gx: 18, gz: 12, rotY: 0, seed: 5.2 },
+      { gx: 19, gz: 14, rotY: 0, seed: 9.7 },
+    ];
+    for (const sp of exitSignSpots) {
+      if (sp.gx < this.mapW && sp.gz < this.mapH && !isWallAtGrid(sp.gx, sp.gz, this.level.rows)) {
+        const signRig = createExitDirectionSign(this.textures, this.isSoftwareGl);
+        signRig.group.position.set((sp.gx + 0.5) * CELL_SIZE, 0, (sp.gz + 0.5) * CELL_SIZE);
+        signRig.group.rotation.y = sp.rotY;
+        this.scene.add(signRig.group);
+        this.exitSigns.push({ rig: signRig, seed: sp.seed });
       }
-    });
-    this.playerRig.group.position.set(this.playerPos.x, 0, this.playerPos.z);
-    this.playerRig.group.rotation.y = this.playerBodyYaw;
-    this.playerRig.group.visible = this.settings.thirdPerson;
-    this.scene.add(this.playerRig.group);
+    }
+
+    // First-Person Handheld Tactical Flashlight Viewmodel attached to camera
+    this.viewmodelFlashlight = createViewmodelFlashlight(this.textures, this.isSoftwareGl);
+    this.viewmodelFlashlight.group.position.set(0.21, -0.19, -0.34);
+    this.camera.add(this.viewmodelFlashlight.group);
 
     // Towering Grounded 3D Killer Enemy ("Character_Killer_05" — upright normal walk, ~2.26m tall)
     this.creatureRig = createCreature(this.textures, this.isSoftwareGl, () => {
@@ -1394,6 +1784,7 @@ export class SanatoriumEngine {
     });
     this.creaturePos.set(this.level.creatureSpawn.x, 0, this.level.creatureSpawn.z);
     this.creatureRig.group.position.copy(this.creaturePos);
+    this.creatureRig.group.visible = this.settings.enemyEnabled;
     this.scene.add(this.creatureRig.group);
 
     // Pre-allocated spark particle pool for lamp bursts, breaker arcs & glass shatter
@@ -1448,19 +1839,6 @@ export class SanatoriumEngine {
       this.spectralBeacons.push({ mesh, kind: bd.kind, baseY: bd.y });
     }
 
-    // Pillar 5: Pre-allocated Manga SFX Popup Pool
-    for (let i = 0; i < 10; i++) {
-      this.sfxPopupPool.push({
-        id: 0,
-        text: '',
-        worldPos: new THREE.Vector3(),
-        life: 0,
-        maxLife: 1,
-        accent: false,
-        tiltDeg: 0,
-      });
-    }
-
     this.pendingLampPositions = lampWorldPositions;
     this.pendingPipePositions = pipeWorldPositions;
   }
@@ -1468,12 +1846,43 @@ export class SanatoriumEngine {
   private pendingLampPositions: THREE.Vector3[] = [];
   private pendingPipePositions: THREE.Vector3[] = [];
 
+  private registerRotatedObstacle(cx: number, cz: number, halfW: number, halfD: number, rotY = 0): void {
+    const c = Math.abs(Math.cos(rotY));
+    const s = Math.abs(Math.sin(rotY));
+    const extX = halfW * c + halfD * s;
+    const extZ = halfW * s + halfD * c;
+    this.solidObstacleBoxes.push({
+      minX: cx - extX,
+      maxX: cx + extX,
+      minZ: cz - extZ,
+      maxZ: cz + extZ,
+    });
+  }
+
+  private hitsSolidObstacle(wx: number, wz: number, radius: number): boolean {
+    for (let i = 0; i < this.solidObstacleBoxes.length; i++) {
+      const box = this.solidObstacleBoxes[i];
+      if (
+        wx + radius > box.minX &&
+        wx - radius < box.maxX &&
+        wz + radius > box.minZ &&
+        wz - radius < box.maxZ
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private syncClosedDoorBoxes(): void {
     this.closedDoorBoxes.length = 0;
     for (let i = 0; i < this.doors.length; i++) {
       if (!this.doors[i].open) {
         this.closedDoorBoxes.push(this.doors[i].closedBox);
       }
+    }
+    for (let i = 0; i < this.trainWallBoxes.length; i++) {
+      this.closedDoorBoxes.push(this.trainWallBoxes[i]);
     }
   }
 
@@ -1519,113 +1928,114 @@ export class SanatoriumEngine {
     return false;
   }
 
+  private syncTurnstileBoxes(): void {
+    this.lockedTurnstileBoxes.length = 0;
+    for (let i = 0; i < this.turnstiles.length; i++) {
+      if (this.turnstiles[i].state === 'locked') {
+        this.lockedTurnstileBoxes.push(this.turnstiles[i].barrierBox);
+      }
+    }
+  }
+
+  private hitsLockedTurnstile(wx: number, wz: number, radius: number): boolean {
+    for (let i = 0; i < this.lockedTurnstileBoxes.length; i++) {
+      const box = this.lockedTurnstileBoxes[i];
+      if (
+        wx + radius > box.minX &&
+        wx - radius < box.maxX &&
+        wz + radius > box.minZ &&
+        wz - radius < box.maxZ
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private getShaderGraphicsMode(): number {
+    switch (this.settings.graphicsMode) {
+      case 'ps1':
+        return 1.0;
+      case 'ps2':
+        return 2.0;
+      case 'foundfootage':
+        return 3.0;
+      default:
+        return 0.0;
+    }
+  }
+
+  private computeRenderSize(cssW: number, cssH: number): [number, number] {
+    const safeW = Math.max(1, cssW);
+    const safeH = Math.max(1, cssH);
+    const mode = this.settings.graphicsMode;
+    const scaleDiv = Math.max(1, this.settings.pixelScale);
+
+    let maxLongEdge = 1280;
+    if (mode === 'ps1') {
+      maxLongEdge = 360;
+    } else if (mode === 'ps2') {
+      maxLongEdge = 680;
+    } else if (mode === 'foundfootage') {
+      maxLongEdge = 760;
+    } else if (safeW <= 1024 || window.matchMedia?.('(pointer: coarse)')?.matches) {
+      maxLongEdge = 900;
+    }
+
+    const longEdge = Math.max(safeW, safeH);
+    const capScale = Math.min(1, maxLongEdge / longEdge) / scaleDiv;
+    return [
+      Math.max(240, Math.round(safeW * capScale)),
+      Math.max(160, Math.round(safeH * capScale)),
+    ];
+  }
+
+  private syncRenderResolution(): void {
+    const cssW = this.container.clientWidth || window.innerWidth;
+    const cssH = this.container.clientHeight || window.innerHeight;
+    const [rw, rh] = this.computeRenderSize(cssW, cssH);
+    this.renderer.setSize(rw, rh, false);
+    if (this.composer) this.composer.setSize(rw, rh);
+    if (this.ditherPass) this.ditherPass.uniforms.uResolution.value.set(rw, rh);
+  }
+
   private buildPostProcessing(): void {
     if (this.isSoftwareGl) return;
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
+    const [rw, rh] = this.computeRenderSize(
+      this.container.clientWidth || window.innerWidth,
+      this.container.clientHeight || window.innerHeight,
+    );
     const composer = new EffectComposer(this.renderer);
+    composer.setSize(rw, rh);
     const renderPass = new RenderPass(this.scene, this.camera);
     composer.addPass(renderPass);
 
-    const blueNoiseTex = createBlueNoiseTexture();
-    this.blueNoiseTex = blueNoiseTex;
-
     const ditherPass = new ShaderPass(DitherShader);
-    ditherPass.uniforms.uBlueNoise.value = blueNoiseTex;
-    ditherPass.uniforms.uResolution.value.set(w, h);
+    ditherPass.uniforms.uResolution.value.set(rw, rh);
     ditherPass.uniforms.uPixelScale.value = this.settings.pixelScale;
-    ditherPass.uniforms.uMode.value = this.getDitherModeIndex(this.settings.ditherMode);
-    ditherPass.uniforms.uColorMode.value = this.getColorModeIndex(this.settings.colorDepth);
+    ditherPass.uniforms.uGraphicsMode.value = this.getShaderGraphicsMode();
+    ditherPass.uniforms.uFilmGrain.value = this.settings.filmGrain ? 1.0 : 0.0;
+    ditherPass.uniforms.uCamcorder.value = this.cameraOn ? 1.0 : 0.0;
+    ditherPass.uniforms.uFocusBlur.value = 0.0;
     composer.addPass(ditherPass);
 
     this.composer = composer;
     this.ditherPass = ditherPass;
-    this.syncPaletteUniforms();
-  }
-
-  private getColorModeIndex(depth: ColorDepthMode): number {
-    const map: Record<ColorDepthMode, number> = {
-      '1bit': 0,
-      '5ramp': 1,
-      '5contrast': 2,
-      '5mixed': 3,
-      '3contrast': 4,
-    };
-    return map[depth];
-  }
-
-  private getDitherModeIndex(mode: DitherMode): number {
-    const modeMap: Record<DitherMode, number> = {
-      bayer4: 0,
-      bayer8: 1,
-      contrast: 2,
-      blue: 3,
-      hatch: 4,
-      halftone: 5,
-    };
-    return modeMap[mode];
-  }
-
-  private resolveActivePalette(): Exclude<DitherPalette, 'auto'> {
-    if (this.settings.palette !== 'auto') {
-      return this.settings.palette;
-    }
-    if (this.hp <= 30 || this.damagePulse > 0.22) {
-      return 'crimson';
-    }
-    if (this.cameraOn) {
-      return 'night';
-    }
-    if (this.battery <= 25 && (this.flashlightOn || this.cameraOn)) {
-      return 'amber';
-    }
-    return 'bone';
-  }
-
-  private syncPaletteUniforms(): void {
-    if (!this.ditherPass) return;
-    const key = this.resolveActivePalette();
-    if (key !== this.activePaletteKey) {
-      this.activePaletteKey = key;
-      const colors = PALETTE_COLORS[key];
-      setColorSrgbHex(this.ditherPass.uniforms.uDarkColor.value, colors.dark);
-      setColorSrgbHex(this.ditherPass.uniforms.uMidDarkColor.value, colors.midDark);
-      setColorSrgbHex(this.ditherPass.uniforms.uMidColor.value, colors.mid);
-      setColorSrgbHex(this.ditherPass.uniforms.uMidLightColor.value, colors.midLight);
-      setColorSrgbHex(this.ditherPass.uniforms.uLightColor.value, colors.light);
-      setColorSrgbHex(this.ditherPass.uniforms.uAccentColor.value, colors.accent);
-      this.ditherPass.uniforms.uAccentMode.value = colors.accentOnHotLum ? 1.0 : 0.0;
-
-      const mixSet =
-        key === 'night'
-          ? MIXED_5_COLORS.night
-          : key === 'cobalt'
-          ? MIXED_5_COLORS.cobalt
-          : key === 'gameboy'
-          ? MIXED_5_COLORS.gameboy
-          : key === 'violet'
-          ? MIXED_5_COLORS.violet
-          : key === 'rust'
-          ? MIXED_5_COLORS.rust
-          : MIXED_5_COLORS.normal;
-      this.ditherPass.uniforms.uMixed0.value.copy(mixSet[0]);
-      this.ditherPass.uniforms.uMixed1.value.copy(mixSet[1]);
-      this.ditherPass.uniforms.uMixed2.value.copy(mixSet[2]);
-      this.ditherPass.uniforms.uMixed3.value.copy(mixSet[3]);
-      this.ditherPass.uniforms.uMixed4.value.copy(mixSet[4]);
-    }
-    this.ditherPass.uniforms.uColorMode.value = this.getColorModeIndex(this.settings.colorDepth);
-    this.ditherPass.uniforms.uCamcorder.value = this.cameraOn ? 1.0 : 0.0;
   }
 
   public startGame(): void {
     this.audio.init(this.pendingLampPositions, this.pendingPipePositions);
     this.audio.setEnabled(this.settings.spatialAudio);
+    this.audio.setCamcorderMode(this.settings.graphicsMode === 'foundfootage');
     if (this.phase === 'dead' || this.phase === 'escaped') {
       this.resetRun();
     }
     this.phase = 'playing';
-    this.setHint('Setor Submerso: [C] Sonar · [B] Flash · [N] Rádio · [Q] Agachar na água.', 6.0);
+    if (this.settings.graphicsMode === 'foundfootage') {
+      this.audio.playCamcorderRecClick(true);
+      this.focusBlur = 0.55;
+    }
+    this.setHint('Estação Blackwood: [C] Sonar · [B] Flash · [N] Rádio · [Q] Agachar nos trilhos.', 6.0);
     this.pushHud(true);
   }
 
@@ -1634,25 +2044,16 @@ export class SanatoriumEngine {
     this.eyeHeight = 1.62;
     this.yaw = this.level.playerSpawn.yaw;
     this.targetYaw = this.level.playerSpawn.yaw;
-    this.playerBodyYaw = this.level.playerSpawn.yaw;
     this.pitch = 0;
     this.targetPitch = 0;
     this.velX = 0;
     this.velZ = 0;
     this.walkPhase = 0;
     this.stepDistAccum = 0;
-    this.camDistSmooth = 1.48;
-    this.camRightSmooth = 0.36;
-    this.playerWeightIdle = 1;
-    this.playerWeightWalk = 0;
-    this.playerWeightRun = 0;
-    this.playerWeightCrouch = 0;
-    this.playerWeightPistol = 0;
-    this.playerWeightPistolBack = 0;
-    this.playerLocoScale = 1;
-    this.playerRig.group.position.set(this.playerPos.x, 0, this.playerPos.z);
-    this.playerRig.group.rotation.y = this.playerBodyYaw;
-    resetPlayerAnimation(this.playerRig);
+    this.vmSwayX = 0;
+    this.vmSwayY = 0;
+    this.vmSprintTilt = 0;
+    this.vmToggleKick = 0;
     this.hp = 100;
     this.flashlightOn = true;
     this.cameraOn = false;
@@ -1660,7 +2061,7 @@ export class SanatoriumEngine {
     this.elapsedSec = 0;
     this.damagePulse = 0;
     this.threatLevel = 0;
-    if (this.fogExp) this.fogExp.density = 0.145;
+    if (this.fogExp) this.fogExp.density = 0.148;
 
     this.crouching = false;
     this.peekingInput = false;
@@ -1670,6 +2071,15 @@ export class SanatoriumEngine {
     this.holdingBreath = false;
     this.lockerPanic = 0;
     this.breathStamina = 100;
+    this.runStamina = 100;
+    this.staminaExhausted = false;
+    this.isSprintingNow = false;
+    this.exhaustionBreathCooldown = 0;
+    this.exhaustionVisual = 0;
+    this.focusBlur = 0;
+    this.focusTimer = 2.8;
+    this.handheldRollSway = 0;
+    this.pipeSteamSoundTimer = 1.8;
     this.bottles = 0;
     this.traps = 0;
 
@@ -1712,6 +2122,15 @@ export class SanatoriumEngine {
       bar.rig.tiltPivot.position.z = -0.34;
     }
     this.syncTippedBarricades();
+
+    for (const t of this.turnstiles) {
+      t.state = 'locked';
+      t.animProgress = 0;
+      t.rig.hubPivot.rotation.set(0, 0, 0);
+      t.rig.ledMat.color.setHex(0xff3b30);
+      t.rig.ledMat.emissive.setHex(0xff3b30);
+    }
+    this.syncTurnstileBoxes();
 
     for (const tb of this.thrownBottlePool) {
       tb.active = false;
@@ -1788,12 +2207,12 @@ export class SanatoriumEngine {
     this.killerWeightWalk = 0;
     this.killerWeightRun = 0;
     this.killerLocoScale = 1;
-    this.creatureRig.group.visible = true;
+    this.creatureRig.group.visible = this.settings.enemyEnabled;
     this.creatureRig.group.position.copy(this.creaturePos);
     resetKillerAnimation(this.creatureRig);
 
     // Reset submerged floodwater, sonar decals, strobe capacitor, radio & SFX popups
-    this.waterLevel = 0.02;
+    this.waterLevel = 0.038;
     this.waterHintShown = false;
     if (this.waterMesh) this.waterMesh.position.y = this.waterLevel;
     this.sonarWave = 0;
@@ -1818,9 +2237,6 @@ export class SanatoriumEngine {
     this.radioSignal = 0;
     this.radioBurstTimer = 0;
     this.radioBetrayCooldown = 0;
-    for (const sp of this.sfxPopupPool) {
-      sp.life = 0;
-    }
 
     for (const pk of this.pickups) {
       pk.collected = false;
@@ -1831,16 +2247,49 @@ export class SanatoriumEngine {
   }
 
   public updateSettings(partial: Partial<EngineSettings>): void {
+    const prevMode = this.settings.graphicsMode;
+    const prevScale = this.settings.pixelScale;
     this.settings = {
       ...this.settings,
       ...partial,
     };
+    const isFoundFootage = this.settings.graphicsMode === 'foundfootage';
     this.audio.setEnabled(this.settings.spatialAudio);
+    this.audio.setCamcorderMode(isFoundFootage);
+    PS1_SHADER_UNIFORMS.uVertexSnap.value = this.settings.graphicsMode === 'ps1' ? 115.0 : 0.0;
+    this.renderer.toneMappingExposure =
+      this.settings.graphicsMode === 'ps1'
+        ? 1.24
+        : isFoundFootage
+        ? 1.18
+        : this.settings.graphicsMode === 'ps2'
+        ? 1.14
+        : 1.12;
+    if (this.creatureRig) {
+      this.creatureRig.group.visible = this.settings.enemyEnabled;
+    }
+    if (!this.settings.enemyEnabled) {
+      this.sonarProximity = 0;
+      this.radioSignal = 0;
+      this.sonarThreatPulse = 0;
+    }
+    if (this.settings.graphicsMode !== prevMode) {
+      if (this.phase === 'playing') {
+        this.audio.playCamcorderRecClick(isFoundFootage);
+      }
+      if (isFoundFootage) {
+        this.focusBlur = Math.max(this.focusBlur, 0.55);
+      }
+    }
+    if (this.settings.graphicsMode !== prevMode || this.settings.pixelScale !== prevScale) {
+      this.syncRenderResolution();
+    }
     if (this.ditherPass) {
       this.ditherPass.uniforms.uPixelScale.value = this.settings.pixelScale;
-      this.ditherPass.uniforms.uMode.value = this.getDitherModeIndex(this.settings.ditherMode);
-      this.ditherPass.uniforms.uColorMode.value = this.getColorModeIndex(this.settings.colorDepth);
-      this.syncPaletteUniforms();
+      this.ditherPass.uniforms.uGraphicsMode.value = this.getShaderGraphicsMode();
+      this.ditherPass.uniforms.uFilmGrain.value = this.settings.filmGrain ? 1.0 : 0.0;
+      this.ditherPass.uniforms.uCamcorder.value = this.cameraOn ? 1.0 : 0.0;
+      this.ditherPass.uniforms.uFocusBlur.value = isFoundFootage ? this.focusBlur : 0.0;
     }
   }
 
@@ -1946,11 +2395,7 @@ export class SanatoriumEngine {
 
     this.bottles--;
     _v1.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-    if (this.isThirdPersonViewActive()) {
-      slot.pos.set(this.playerPos.x, this.crouching ? 0.96 : 1.42, this.playerPos.z).addScaledVector(_v1, 0.55);
-    } else {
-      slot.pos.copy(this.camera.position).addScaledVector(_v1, 0.45);
-    }
+    slot.pos.copy(this.camera.position).addScaledVector(_v1, 0.45);
     slot.vel.copy(_v1).multiplyScalar(11.2);
     slot.vel.y += 2.6;
     slot.mesh.position.copy(slot.pos);
@@ -1963,7 +2408,7 @@ export class SanatoriumEngine {
   public placeTrap(): void {
     if (this.phase !== 'playing' || this.activeLocker) return;
     if (this.traps <= 0) {
-      this.setHint('Sem armadilhas no inventário! Colete armadilhas pelo sanatório.', 2.2);
+      this.setHint('Sem armadilhas no inventário! Colete armadilhas pela estação.', 2.2);
       return;
     }
     let slot: ArmedTrapEntry | null = null;
@@ -1983,8 +2428,12 @@ export class SanatoriumEngine {
     const tx = this.playerPos.x + fwdX * 0.85;
     const tz = this.playerPos.z + fwdZ * 0.85;
 
-    if (isWallAtWorld(tx, tz, 0.34, this.closedDoorBoxes, this.level.rows)) {
-      this.setHint('Sem espaço aqui! Afaste-se da parede ou porta para armar a armadilha.', 2.0);
+    if (
+      isWallAtWorld(tx, tz, 0.34, this.closedDoorBoxes, this.level.rows) ||
+      this.hitsSolidObstacle(tx, tz, 0.34) ||
+      this.hitsLockedTurnstile(tx, tz, 0.34)
+    ) {
+      this.setHint('Sem espaço aqui! Afaste-se da parede ou obstáculo para armar a armadilha.', 2.0);
       return;
     }
 
@@ -2009,12 +2458,25 @@ export class SanatoriumEngine {
     if (this.phase !== 'playing') return;
     this.targetYaw -= dx;
     this.targetPitch = THREE.MathUtils.clamp(this.targetPitch - dy, -1.25, 1.25);
+    this.vmSwayX = THREE.MathUtils.clamp(this.vmSwayX + dx * 0.14, -0.045, 0.045);
+    this.vmSwayY = THREE.MathUtils.clamp(this.vmSwayY + dy * 0.12, -0.038, 0.038);
+    if (this.settings.graphicsMode === 'foundfootage') {
+      const turnMag = Math.hypot(dx, dy);
+      if (turnMag > 0.045) {
+        this.focusBlur = Math.min(0.8, this.focusBlur + (turnMag - 0.045) * 2.1);
+      }
+      this.handheldRollSway = THREE.MathUtils.clamp(this.handheldRollSway - dx * 0.22, -0.022, 0.022);
+    }
   }
 
   public toggleFlashlight(): void {
     this.flashlightOn = !this.flashlightOn;
+    this.vmToggleKick = 1.0;
     if (this.phase === 'playing') {
       this.audio.playFlashlightClick();
+      if (this.settings.graphicsMode === 'foundfootage') {
+        this.focusBlur = Math.max(this.focusBlur, 0.48);
+      }
     }
     this.pushHud(true);
   }
@@ -2023,12 +2485,17 @@ export class SanatoriumEngine {
     this.cameraOn = !this.cameraOn;
     if (this.phase === 'playing') {
       this.audio.playCameraToggle(this.cameraOn);
+      if (this.settings.graphicsMode === 'foundfootage') {
+        this.focusBlur = Math.max(this.focusBlur, 0.52);
+      }
       if (this.cameraOn) {
         this.sonarPingTimer = 3.6;
         this.triggerSonarPing();
       }
     }
-    this.syncPaletteUniforms();
+    if (this.ditherPass) {
+      this.ditherPass.uniforms.uCamcorder.value = this.cameraOn ? 1.0 : 0.0;
+    }
     this.pushHud(true);
   }
 
@@ -2036,6 +2503,8 @@ export class SanatoriumEngine {
     if (this.phase !== 'playing') return;
     this.sonarWave = 1.0;
     this.audio.playSonarPing();
+    if (!this.settings.enemyEnabled) return;
+
     this.lureKillerToNoise(this.playerPos.x, this.playerPos.z, 16.5, 2.8);
 
     const killerDist = Math.hypot(
@@ -2044,8 +2513,6 @@ export class SanatoriumEngine {
     );
     if (killerDist < 22.0) {
       this.sonarThreatPulse = 1.0;
-      _v1.set(this.creaturePos.x, 1.65, this.creaturePos.z);
-      this.spawnSfxPopup('PING!', _v1, 1.35, true);
     }
   }
 
@@ -2064,37 +2531,40 @@ export class SanatoriumEngine {
     this.flashBurstVLight.pos.set(this.playerPos.x, this.crouching ? 1.15 : 1.58, this.playerPos.z);
     this.flashBurstVLight.intensity = 28.0;
     this.audio.playStrobeFlash();
+    if (this.settings.graphicsMode === 'foundfootage') {
+      this.focusBlur = Math.max(this.focusBlur, 0.72);
+    }
+    if (this.settings.graphicsMode === 'foundfootage') {
+      this.focusBlur = Math.max(this.focusBlur, 0.72);
+    }
 
-    const fwdX = -Math.sin(this.yaw);
-    const fwdZ = -Math.cos(this.yaw);
-    _v1.set(this.playerPos.x + fwdX * 1.6, this.crouching ? 1.15 : 1.55, this.playerPos.z + fwdZ * 1.6);
-    this.spawnSfxPopup('FLASH!', _v1, 1.0, true);
+    if (this.settings.enemyEnabled) {
+      const fwdX = -Math.sin(this.yaw);
+      const fwdZ = -Math.cos(this.yaw);
+      const dx = this.creaturePos.x - this.playerPos.x;
+      const dz = this.creaturePos.z - this.playerPos.z;
+      const dist = Math.hypot(dx, dz);
+      const hasLos =
+        dist < 10.5 &&
+        hasLineOfSight(
+          this.playerPos.x,
+          this.playerPos.z,
+          this.creaturePos.x,
+          this.creaturePos.z,
+          this.closedDoorBoxes,
+          this.level.rows,
+        );
+      const facingDot = dist > 0.1 ? (dx * fwdX + dz * fwdZ) / dist : 1;
 
-    const dx = this.creaturePos.x - this.playerPos.x;
-    const dz = this.creaturePos.z - this.playerPos.z;
-    const dist = Math.hypot(dx, dz);
-    const hasLos =
-      dist < 10.5 &&
-      hasLineOfSight(
-        this.playerPos.x,
-        this.playerPos.z,
-        this.creaturePos.x,
-        this.creaturePos.z,
-        this.closedDoorBoxes,
-        this.level.rows,
-      );
-    const facingDot = dist > 0.1 ? (dx * fwdX + dz * fwdZ) / dist : 1;
-
-    if (hasLos && facingDot > 0.1) {
-      this.killerStunTimer = 3.5;
-      this.killerDoorTarget = null;
-      this.killerBarricadeTarget = null;
-      this.triggerKillerHitAnim();
-      _v1.set(this.creaturePos.x, 1.9, this.creaturePos.z);
-      this.spawnSfxPopup('ZAP!', _v1, 1.15, true);
-      this.setHint('Flash estroboscópico! A criatura foi cegada por 3,5 segundos!', 3.2);
-    } else {
-      this.lureKillerToNoise(this.playerPos.x, this.playerPos.z, 18.0, 3.0);
+      if (hasLos && facingDot > 0.1) {
+        this.killerStunTimer = 3.5;
+        this.killerDoorTarget = null;
+        this.killerBarricadeTarget = null;
+        this.triggerKillerHitAnim();
+        this.setHint('Flash estroboscópico! O perseguidor foi cegado por 3,5 segundos!', 3.2);
+      } else {
+        this.lureKillerToNoise(this.playerPos.x, this.playerPos.z, 18.0, 3.0);
+      }
     }
     this.pushHud(true);
   }
@@ -2105,7 +2575,7 @@ export class SanatoriumEngine {
       this.audio.playFlashlightClick();
       this.setHint(
         this.radioOn
-          ? 'Rádio AM ligado — detecta proximidade da criatura, mas emite chiado perto dela.'
+          ? 'Rádio AM ligado — detecta proximidade nos túneis, mas emite chiado perto do perigo.'
           : 'Rádio AM silenciado — modo furtivo sem sinal de alerta.',
         2.6,
       );
@@ -2113,29 +2583,8 @@ export class SanatoriumEngine {
     this.pushHud(true);
   }
 
-  private spawnSfxPopup(text: string, worldPos: THREE.Vector3, duration = 1.1, accent = false): void {
-    let chosen = this.sfxPopupPool[0];
-    for (let i = 0; i < this.sfxPopupPool.length; i++) {
-      if (this.sfxPopupPool[i].life <= 0) {
-        chosen = this.sfxPopupPool[i];
-        break;
-      }
-      if (this.sfxPopupPool[i].life < chosen.life) {
-        chosen = this.sfxPopupPool[i];
-      }
-    }
-    if (!chosen) return;
-    chosen.id = this.nextSfxPopupId++;
-    chosen.text = text;
-    chosen.worldPos.copy(worldPos);
-    chosen.worldPos.y += 0.25;
-    chosen.life = duration;
-    chosen.maxLife = duration;
-    chosen.accent = accent;
-    chosen.tiltDeg = (Math.random() - 0.5) * 18;
-  }
-
   private lureKillerToNoise(wx: number, wz: number, radius: number, inspectSec = 3.0): void {
+    if (!this.settings.enemyEnabled) return;
     const dist = Math.hypot(wx - this.creaturePos.x, wz - this.creaturePos.z);
     if (dist > radius) return;
     if (this.creatureBrain === 'chase') {
@@ -2167,7 +2616,6 @@ export class SanatoriumEngine {
       this.activeLocker.doorKick = 1.0;
       this.playerPos.copy(this.activeLocker.exitPos);
       this.activeLocker = null;
-      this.camDistSmooth = 0.32;
       this.sawPlayerHide = false;
       this.huntedLocker = null;
       this.holdingBreath = false;
@@ -2187,7 +2635,6 @@ export class SanatoriumEngine {
       this.blackoutTimer = 0;
       _v1.set(this.level.breakerPanelPos.x, 1.5, this.level.breakerPanelPos.z);
       this.spawnSparks(_v1, 12);
-      this.spawnSfxPopup('ZAP!', _v1, 1.15, true);
       this.audio.playDoorUnlock();
       this.breakerRig.beaconMat.color.setHex(0x80ff72);
       this.breakerRig.beaconMat.emissive.setHex(0x80ff72);
@@ -2195,15 +2642,50 @@ export class SanatoriumEngine {
       this.lureKillerToNoise(this.playerPos.x, this.playerPos.z, 22, 3.2);
       this.setHint(
         this.hasKey
-          ? 'Disjuntor religado! Vá para a Escotilha de Saída na ala Sudeste.'
-          : 'Disjuntor religado! Agora busque a Chave na Sala de Arquivos (Sudoeste).',
+          ? 'Disjuntor religado! Vá para o Portão de Saída na ala Sudeste.'
+          : 'Disjuntor religado! Agora busque a Chave na Bilheteria (Sudoeste).',
         4.2,
       );
       this.pushHud(true);
       return;
     }
 
-    // 2. Wind-up Alarm Decoy
+    // 2. Interactive Subway Turnstiles (unlock cleanly with Key or force open noisily)
+    let bestTurnstile: TurnstileEntry | null = null;
+    let bestTurnstileDist = 2.05;
+    for (const t of this.turnstiles) {
+      if (t.state !== 'locked') continue;
+      const dist = Math.min(
+        Math.hypot(this.playerPos.x - t.pos.x, this.playerPos.z - t.pos.z),
+        Math.hypot(this.playerPos.x - t.armCenter.x, this.playerPos.z - t.armCenter.z),
+      );
+      if (dist < bestTurnstileDist) {
+        bestTurnstileDist = dist;
+        bestTurnstile = t;
+      }
+    }
+    if (bestTurnstile) {
+      if (this.hasKey) {
+        bestTurnstile.state = 'unlocked';
+        bestTurnstile.rig.ledMat.color.setHex(0x5eff82);
+        bestTurnstile.rig.ledMat.emissive.setHex(0x5eff82);
+        this.audio.playTurnstileBeep(bestTurnstile.pos, true);
+        this.setHint('Catraca liberada com a Chave Mestra.', 2.4);
+      } else {
+        bestTurnstile.state = 'broken';
+        bestTurnstile.rig.ledMat.color.setHex(0xf3b644);
+        bestTurnstile.rig.ledMat.emissive.setHex(0xd98a16);
+        this.spawnSparks(bestTurnstile.armCenter, 10);
+        this.audio.playTurnstileBreak(bestTurnstile.pos);
+        this.lureKillerToNoise(bestTurnstile.pos.x, bestTurnstile.pos.z, 13.5, 2.6);
+        this.setHint('Catraca arrebentada! O estrondo pode ter ecoado pelos túneis.', 2.8);
+      }
+      this.syncTurnstileBoxes();
+      this.pushHud(true);
+      return;
+    }
+
+    // 3. Wind-up Alarm Decoy
     let bestAlarm: AlarmEntry | null = null;
     let bestAlarmDist = 2.0;
     for (const al of this.alarms) {
@@ -2260,7 +2742,9 @@ export class SanatoriumEngine {
     }
 
     if (bestBar && (!bestDoor || bestBarDist < bestDoorDist) && (!bestLocker || bestBarDist < bestLockerDist)) {
-      const killerOnBar = Math.hypot(this.creaturePos.x - bestBar.pos.x, this.creaturePos.z - bestBar.pos.z) < 0.85;
+      const killerOnBar =
+        this.settings.enemyEnabled &&
+        Math.hypot(this.creaturePos.x - bestBar.pos.x, this.creaturePos.z - bestBar.pos.z) < 0.85;
       if (killerOnBar) {
         this.setHint('O assassino já está sobre o obstáculo!', 1.5);
         return;
@@ -2278,7 +2762,9 @@ export class SanatoriumEngine {
     if (bestDoor && (!bestLocker || bestDoorDist <= bestLockerDist)) {
       if (bestDoor.open) {
         const playerInDoor = Math.hypot(this.playerPos.x - bestDoor.pos.x, this.playerPos.z - bestDoor.pos.z) < 0.62;
-        const killerInDoor = Math.hypot(this.creaturePos.x - bestDoor.pos.x, this.creaturePos.z - bestDoor.pos.z) < 0.72;
+        const killerInDoor =
+          this.settings.enemyEnabled &&
+          Math.hypot(this.creaturePos.x - bestDoor.pos.x, this.creaturePos.z - bestDoor.pos.z) < 0.72;
         if (playerInDoor || killerInDoor) {
           this.setHint('Afaste-se do batente para fechar a porta.', 1.6);
           return;
@@ -2300,6 +2786,7 @@ export class SanatoriumEngine {
 
     if (bestLocker) {
       const killerSawMe =
+        this.settings.enemyEnabled &&
         hasLineOfSight(
           this.creaturePos.x,
           this.creaturePos.z,
@@ -2307,7 +2794,8 @@ export class SanatoriumEngine {
           this.playerPos.z,
           this.closedDoorBoxes,
           this.level.rows,
-        ) && this.creaturePos.distanceTo(this.playerPos) < 12.5;
+        ) &&
+        this.creaturePos.distanceTo(this.playerPos) < 12.5;
 
       this.activeLocker = bestLocker;
       this.crouching = false;
@@ -2340,9 +2828,9 @@ export class SanatoriumEngine {
       if (!this.hasKey && !this.powerOn) {
         this.setHint('Saída trancada e sem energia! Pegue a Chave e ligue o Disjuntor.', 3.2);
       } else if (!this.hasKey) {
-        this.setHint('Falta a Chave da Saída (Sala de Arquivos, Sudoeste)!', 3.0);
+        this.setHint('Falta a Chave da Saída (Bilheteria, Sudoeste)!', 3.0);
       } else {
-        this.setHint('Saída sem energia! Ligue o Disjuntor na Enfermaria (Nordeste).', 3.0);
+        this.setHint('Saída sem energia! Ligue o Disjuntor na Subestação (Nordeste).', 3.0);
       }
     }
   }
@@ -2395,9 +2883,7 @@ export class SanatoriumEngine {
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
-    if (this.composer) this.composer.setSize(w, h);
-    if (this.ditherPass) this.ditherPass.uniforms.uResolution.value.set(w, h);
+    this.syncRenderResolution();
   };
 
   private handleContextLost = (e: Event): void => {
@@ -2445,9 +2931,6 @@ export class SanatoriumEngine {
   };
 
   private update(dt: number): void {
-    this.yaw = THREE.MathUtils.damp(this.yaw, this.targetYaw, 24, dt);
-    this.pitch = THREE.MathUtils.damp(this.pitch, this.targetPitch, 24, dt);
-
     let moveSpeed = 0;
     let isSprinting = false;
 
@@ -2464,9 +2947,11 @@ export class SanatoriumEngine {
         yawDiff = THREE.MathUtils.clamp(yawDiff, -0.48, 0.48);
         this.targetYaw = this.activeLocker.faceYaw + yawDiff;
         this.targetPitch = THREE.MathUtils.clamp(this.targetPitch, -0.35, 0.35);
+        this.yaw = THREE.MathUtils.damp(this.yaw, this.targetYaw, 30, dt);
+        this.pitch = THREE.MathUtils.damp(this.pitch, this.targetPitch, 30, dt);
 
         // Locker panic & breath holding when killer is lurking nearby
-        const killerDist = this.playerPos.distanceTo(this.creaturePos);
+        const killerDist = this.settings.enemyEnabled ? this.playerPos.distanceTo(this.creaturePos) : 999;
         if (killerDist < 9.5) {
           this.holdingBreath = this.holdingBreathInput && this.breathStamina > 2;
           if (this.holdingBreath) {
@@ -2491,6 +2976,11 @@ export class SanatoriumEngine {
           this.breathStamina = Math.min(100, this.breathStamina + 28 * dt);
           this.lockerPanic = Math.max(0, this.lockerPanic - 28 * dt);
         }
+        this.isSprintingNow = false;
+        this.runStamina = Math.min(100, this.runStamina + 24 * dt);
+        if (this.staminaExhausted && this.runStamina >= 25) {
+          this.staminaExhausted = false;
+        }
       } else {
         this.holdingBreath = false;
         this.lockerPanic = 0;
@@ -2501,8 +2991,12 @@ export class SanatoriumEngine {
         const kbStrafe = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
         const kbTurn = (this.keys.has('ArrowLeft') ? 1 : 0) - (this.keys.has('ArrowRight') ? 1 : 0);
         if (kbTurn !== 0) {
-          this.targetYaw += kbTurn * 2.1 * dt;
+          this.targetYaw += kbTurn * 2.4 * dt;
         }
+
+        // Crisp, weightless 1:1 mouse/touch look tracking
+        this.yaw = this.targetYaw;
+        this.pitch = this.targetPitch;
 
         const f = THREE.MathUtils.clamp(kbForward + this.touchMove.y, -1, 1);
         const s = THREE.MathUtils.clamp(kbStrafe + this.touchMove.x, -1, 1);
@@ -2511,9 +3005,10 @@ export class SanatoriumEngine {
         let targetVx = 0;
         let targetVz = 0;
         if (mag > 0.05) {
-          isSprinting = !this.crouching && (this.desktopSprint || this.touchMove.sprint) && mag > 0.45;
-          // Crouch = 0.95 m/s stealth | Walk = 1.52 m/s | Sprint = 2.65 m/s
-          const speed = this.crouching ? 0.95 : isSprinting ? 2.65 : 1.52;
+          const wantsSprint = !this.crouching && (this.desktopSprint || this.touchMove.sprint) && mag > 0.45;
+          isSprinting = wantsSprint && !this.staminaExhausted && this.runStamina > 0;
+          // Crouch = 1.15 m/s stealth | Walk = 1.95 m/s grounded | Sprint = 4.45 m/s (~2.3x walk)
+          const speed = this.crouching ? 1.15 : isSprinting ? 4.45 : 1.95;
           const desiredSpeed = speed * Math.min(1, mag);
 
           const nf = f / mag;
@@ -2524,18 +3019,49 @@ export class SanatoriumEngine {
           targetVz = (-cosY * nf - sinY * ns) * desiredSpeed;
         }
 
-        this.velX = THREE.MathUtils.damp(this.velX, targetVx, 16, dt);
-        this.velZ = THREE.MathUtils.damp(this.velZ, targetVz, 16, dt);
+        this.isSprintingNow = isSprinting;
+        if (isSprinting) {
+          this.runStamina = Math.max(0, this.runStamina - 23 * dt);
+          if (this.runStamina <= 0) {
+            this.staminaExhausted = true;
+            this.exhaustionBreathCooldown = 1.65;
+            this.audio.playRunExhaustedBreath();
+            this.lureKillerToNoise(this.playerPos.x, this.playerPos.z, 9.5, 2.2);
+            this.setHint('Sem fôlego! Aguarde recuperar a respiração para correr.', 2.6);
+            this.pushHud(true);
+          }
+        } else {
+          const recRate = this.crouching || mag <= 0.05 ? 20 : 10;
+          this.runStamina = Math.min(100, this.runStamina + recRate * dt);
+          if (this.staminaExhausted && this.runStamina >= 25) {
+            this.staminaExhausted = false;
+          }
+        }
+
+        if (this.staminaExhausted) {
+          this.exhaustionBreathCooldown -= dt;
+          if (this.exhaustionBreathCooldown <= 0) {
+            this.exhaustionBreathCooldown = 1.55;
+            this.audio.playRunExhaustedBreath();
+          }
+        }
+
+        // Fast, responsive start & stop (no heavy muddy inertia)
+        this.velX = THREE.MathUtils.damp(this.velX, targetVx, 26, dt);
+        this.velZ = THREE.MathUtils.damp(this.velZ, targetVz, 26, dt);
         moveSpeed = Math.hypot(this.velX, this.velZ);
 
         if (moveSpeed > 0.04) {
           const dx = this.velX * dt;
           const dz = this.velZ * dt;
+          const playerRadius = 0.32;
 
           const blockedX =
-            isWallAtWorld(this.playerPos.x + dx, this.playerPos.z, 0.38, this.closedDoorBoxes, this.level.rows) ||
-            this.hitsUprightBarricade(this.playerPos.x + dx, this.playerPos.z, 0.38) ||
-            (!this.crouching && this.hitsTippedBarricade(this.playerPos.x + dx, this.playerPos.z, 0.38));
+            isWallAtWorld(this.playerPos.x + dx, this.playerPos.z, playerRadius, this.closedDoorBoxes, this.level.rows) ||
+            this.hitsSolidObstacle(this.playerPos.x + dx, this.playerPos.z, playerRadius) ||
+            this.hitsLockedTurnstile(this.playerPos.x + dx, this.playerPos.z, playerRadius) ||
+            this.hitsUprightBarricade(this.playerPos.x + dx, this.playerPos.z, playerRadius) ||
+            (!this.crouching && this.hitsTippedBarricade(this.playerPos.x + dx, this.playerPos.z, playerRadius));
           if (!blockedX) {
             this.playerPos.x += dx;
           } else {
@@ -2543,34 +3069,32 @@ export class SanatoriumEngine {
           }
 
           const blockedZ =
-            isWallAtWorld(this.playerPos.x, this.playerPos.z + dz, 0.38, this.closedDoorBoxes, this.level.rows) ||
-            this.hitsUprightBarricade(this.playerPos.x, this.playerPos.z + dz, 0.38) ||
-            (!this.crouching && this.hitsTippedBarricade(this.playerPos.x, this.playerPos.z + dz, 0.38));
+            isWallAtWorld(this.playerPos.x, this.playerPos.z + dz, playerRadius, this.closedDoorBoxes, this.level.rows) ||
+            this.hitsSolidObstacle(this.playerPos.x, this.playerPos.z + dz, playerRadius) ||
+            this.hitsLockedTurnstile(this.playerPos.x, this.playerPos.z + dz, playerRadius) ||
+            this.hitsUprightBarricade(this.playerPos.x, this.playerPos.z + dz, playerRadius) ||
+            (!this.crouching && this.hitsTippedBarricade(this.playerPos.x, this.playerPos.z + dz, playerRadius));
           if (!blockedZ) {
             this.playerPos.z += dz;
           } else {
             this.velZ = 0;
           }
 
-          const bobFreq = this.crouching ? 3.8 : isSprinting ? 8.8 : 5.6;
+          const bobFreq = this.crouching ? 4.4 : isSprinting ? 12.6 : 6.4;
           this.walkPhase += dt * bobFreq;
           this.stepDistAccum += moveSpeed * dt;
-          const stepStride = this.crouching ? 0.85 : isSprinting ? 1.35 : 1.05;
+          const stepStride = this.crouching ? 0.85 : isSprinting ? 1.55 : 1.15;
           if (this.stepDistAccum >= stepStride) {
             this.stepDistAccum = 0;
             this.audio.playPlayerFootstep(isSprinting, this.crouching, this.waterLevel);
             if (isSprinting) {
               const splashRadius = this.waterLevel > 0.06 ? 13.5 : 8.5;
               this.lureKillerToNoise(this.playerPos.x, this.playerPos.z, splashRadius, 2.5);
-              if (this.waterLevel > 0.06 && Math.random() < 0.45) {
-                _v1.set(this.playerPos.x, this.waterLevel + 0.25, this.playerPos.z);
-                this.spawnSfxPopup('SPLASH!', _v1, 0.85, false);
-              }
             } else if (this.waterLevel > 0.06 && !this.crouching) {
               this.lureKillerToNoise(this.playerPos.x, this.playerPos.z, 6.5, 2.0);
               if (!this.waterHintShown) {
                 this.waterHintShown = true;
-                this.setHint('Água no convés! Caminhar em pé faz barulho — agache [Q] para silenciar.', 3.4);
+                this.setHint('Água nos trilhos! Caminhar em pé faz barulho — agache [Q] para silenciar.', 3.4);
               }
             }
           }
@@ -2584,17 +3108,15 @@ export class SanatoriumEngine {
             if (dGlass < 0.88) {
               gp.cooldown = 0.9;
               this.audio.playGlassCrunch();
-              _v1.set(gp.pos.x, 0.4, gp.pos.z);
-              this.spawnSfxPopup('CRACK!', _v1, 0.95, false);
               this.lureKillerToNoise(this.playerPos.x, this.playerPos.z, 15.5, 3.0);
-              this.setHint('Estilhaços no convés! Agache [Q] para atravessar sem fazer barulho.', 2.6);
+              this.setHint('Estilhaços no chão! Agache [Q] para atravessar sem fazer barulho.', 2.6);
             }
           }
         }
       }
 
-      // Pillar 1: Rising abyssal floodwater across corridors
-      this.waterLevel = Math.min(0.36, 0.02 + this.elapsedSec * 0.0024);
+      // Pillar 1: Rising abyssal floodwater across corridors (cleanly above floor decals)
+      this.waterLevel = Math.min(0.36, 0.038 + this.elapsedSec * 0.0024);
       if (this.waterMesh) {
         this.waterMesh.position.y = this.waterLevel + Math.sin(this.clockElapsed * 1.9) * 0.004;
       }
@@ -2614,7 +3136,7 @@ export class SanatoriumEngine {
         const fp = this.footprintPool[i];
         if (fp.life > 0) {
           fp.life = Math.max(0, fp.life - dt);
-          fp.mesh.visible = this.cameraOn && fp.life > 0;
+          fp.mesh.visible = this.settings.enemyEnabled && this.cameraOn && fp.life > 0;
           fp.mesh.position.y = this.waterLevel + 0.015;
           fp.mat.opacity = Math.min(0.75, fp.life / 8.0);
         } else {
@@ -2648,54 +3170,60 @@ export class SanatoriumEngine {
         this.flashBurstVLight.intensity = 0;
       }
 
-      const radioKillerDist = this.playerPos.distanceTo(this.creaturePos);
-      this.sonarProximity = THREE.MathUtils.clamp(1 - radioKillerDist / 17.0, 0, 1);
-      this.radioSignal =
-        radioKillerDist < 17 ? Math.round(this.sonarProximity * 100) : 0;
+      if (this.settings.enemyEnabled) {
+        const radioKillerDist = this.playerPos.distanceTo(this.creaturePos);
+        this.sonarProximity = THREE.MathUtils.clamp(1 - radioKillerDist / 17.0, 0, 1);
+        this.radioSignal =
+          radioKillerDist < 17 ? Math.round(this.sonarProximity * 100) : 0;
 
-      if (this.sonarThreatPulse > 0) {
-        const decaySpeed = 2.1 + this.sonarProximity * 1.4;
-        this.sonarThreatPulse = Math.max(0, this.sonarThreatPulse - dt * decaySpeed);
-      }
-
-      // Trigger visual sonar pulse whenever the proximity sensor detects the killer while Sonar Lens is active
-      if (this.cameraOn && this.sonarProximity > 0.04) {
-        this.sonarSensorTimer -= dt;
-        if (this.sonarSensorTimer <= 0) {
-          this.sonarSensorTimer = Math.max(0.28, 1.42 - this.sonarProximity * 1.14);
-          this.sonarThreatPulse = 1.0;
-          this.sonarWave = Math.max(this.sonarWave, 0.55 + this.sonarProximity * 0.45);
+        if (this.sonarThreatPulse > 0) {
+          const decaySpeed = 2.1 + this.sonarProximity * 1.4;
+          this.sonarThreatPulse = Math.max(0, this.sonarThreatPulse - dt * decaySpeed);
         }
-      } else {
-        this.sonarSensorTimer = 0.12;
-      }
 
-      // Trigger visual sonar pulse & 1-bit distortion whenever the AM Radio emits a detection burst
-      if (this.radioOn && this.radioSignal > 5) {
-        this.radioBurstTimer -= dt;
-        if (this.radioBurstTimer <= 0) {
-          const strength = this.radioSignal / 100;
-          this.radioBurstTimer = Math.max(0.26, 1.25 - strength * 0.95);
-          this.audio.playRadioStaticBurst(strength);
-          if (this.cameraOn) {
+        // Trigger visual sonar pulse whenever the proximity sensor detects the killer while Sonar Lens is active
+        if (this.cameraOn && this.sonarProximity > 0.04) {
+          this.sonarSensorTimer -= dt;
+          if (this.sonarSensorTimer <= 0) {
+            this.sonarSensorTimer = Math.max(0.28, 1.42 - this.sonarProximity * 1.14);
             this.sonarThreatPulse = 1.0;
-            this.sonarWave = Math.max(this.sonarWave, 0.45 + strength * 0.45);
+            this.sonarWave = Math.max(this.sonarWave, 0.55 + this.sonarProximity * 0.45);
           }
+        } else {
+          this.sonarSensorTimer = 0.12;
         }
-        if (radioKillerDist < 7.2) {
-          this.radioBetrayCooldown -= dt;
-          if (this.radioBetrayCooldown <= 0) {
-            this.radioBetrayCooldown = 1.8;
-            this.lureKillerToNoise(this.playerPos.x, this.playerPos.z, 9.5, 2.5);
-            if (this.activeLocker) {
-              this.sawPlayerHide = true;
-              this.huntedLocker = this.activeLocker;
+
+        // Trigger visual sonar pulse & 1-bit distortion whenever the AM Radio emits a detection burst
+        if (this.radioOn && this.radioSignal > 5) {
+          this.radioBurstTimer -= dt;
+          if (this.radioBurstTimer <= 0) {
+            const strength = this.radioSignal / 100;
+            this.radioBurstTimer = Math.max(0.26, 1.25 - strength * 0.95);
+            this.audio.playRadioStaticBurst(strength);
+            if (this.cameraOn) {
+              this.sonarThreatPulse = 1.0;
+              this.sonarWave = Math.max(this.sonarWave, 0.45 + strength * 0.45);
             }
-            this.setHint('Estática alta do rádio está revelando você! [N] para desligar.', 2.4);
           }
+          if (radioKillerDist < 7.2) {
+            this.radioBetrayCooldown -= dt;
+            if (this.radioBetrayCooldown <= 0) {
+              this.radioBetrayCooldown = 1.8;
+              this.lureKillerToNoise(this.playerPos.x, this.playerPos.z, 9.5, 2.5);
+              if (this.activeLocker) {
+                this.sawPlayerHide = true;
+                this.huntedLocker = this.activeLocker;
+              }
+              this.setHint('Estática alta do rádio está revelando você! [N] para desligar.', 2.4);
+            }
+          }
+        } else {
+          this.radioBurstTimer = 0.15;
         }
       } else {
-        this.radioBurstTimer = 0.15;
+        this.sonarProximity = 0;
+        this.radioSignal = 0;
+        this.sonarThreatPulse = 0;
       }
 
       // Track nearest closed door for peeking & locking
@@ -2759,12 +3287,20 @@ export class SanatoriumEngine {
         const ny = tb.pos.y + tb.vel.y * dt;
         const nz = tb.pos.z + tb.vel.z * dt;
 
-        if (isWallAtWorld(nx, tb.pos.z, 0.09, this.closedDoorBoxes, this.level.rows)) {
+        if (
+          isWallAtWorld(nx, tb.pos.z, 0.09, this.closedDoorBoxes, this.level.rows) ||
+          this.hitsSolidObstacle(nx, tb.pos.z, 0.09) ||
+          this.hitsLockedTurnstile(nx, tb.pos.z, 0.09)
+        ) {
           tb.vel.x *= -0.4;
         } else {
           tb.pos.x = nx;
         }
-        if (isWallAtWorld(tb.pos.x, nz, 0.09, this.closedDoorBoxes, this.level.rows)) {
+        if (
+          isWallAtWorld(tb.pos.x, nz, 0.09, this.closedDoorBoxes, this.level.rows) ||
+          this.hitsSolidObstacle(tb.pos.x, nz, 0.09) ||
+          this.hitsLockedTurnstile(tb.pos.x, nz, 0.09)
+        ) {
           tb.vel.z *= -0.4;
         } else {
           tb.pos.z = nz;
@@ -2779,7 +3315,6 @@ export class SanatoriumEngine {
           tb.active = false;
           tb.mesh.visible = false;
           this.spawnSparks(tb.pos, 10);
-          this.spawnSfxPopup('CRASH!', tb.pos, 1.15, true);
           this.audio.playGlassShatter(tb.pos);
           this.lureKillerToNoise(tb.pos.x, tb.pos.z, 21.0, 4.2);
           this.setHint('Frasco estilhaçado! O som atraiu a atenção do assassino.', 2.6);
@@ -2809,7 +3344,6 @@ export class SanatoriumEngine {
           if (al.pulseAccum >= 0.6) {
             al.pulseAccum = 0;
             this.audio.playAlarmRing(al.pos);
-            this.spawnSfxPopup('RING!', al.pos, 0.85, false);
             this.lureKillerToNoise(al.pos.x, al.pos.z, 24.0, 4.5);
           }
           if (al.timer <= 0) {
@@ -2838,20 +3372,21 @@ export class SanatoriumEngine {
           tr.rig.rightJaw.rotation.x = -tr.snapProgress * 1.18;
           continue;
         }
-        const dKiller = Math.hypot(this.creaturePos.x - tr.pos.x, this.creaturePos.z - tr.pos.z);
-        if (dKiller < 0.85 && this.killerStunTimer <= 0) {
-          tr.sprung = true;
-          tr.rig.ringMat.color.setHex(0x555555);
-          tr.rig.ringMat.emissive.setHex(0x000000);
-          this.killerStunTimer = 3.8;
-          this.killerDoorTarget = null;
-          this.killerBarricadeTarget = null;
-          this.triggerKillerHitAnim();
-          this.spawnSparks(tr.pos, 14);
-          this.spawnSfxPopup('SNAP!', tr.pos, 1.3, true);
-          this.audio.playTrapSnap(tr.pos);
-          this.setHint('Armadilha disparada! O assassino ficou preso por alguns segundos!', 3.2);
-          this.pushHud(true);
+        if (this.settings.enemyEnabled) {
+          const dKiller = Math.hypot(this.creaturePos.x - tr.pos.x, this.creaturePos.z - tr.pos.z);
+          if (dKiller < 0.85 && this.killerStunTimer <= 0) {
+            tr.sprung = true;
+            tr.rig.ringMat.color.setHex(0x555555);
+            tr.rig.ringMat.emissive.setHex(0x000000);
+            this.killerStunTimer = 3.8;
+            this.killerDoorTarget = null;
+            this.killerBarricadeTarget = null;
+            this.triggerKillerHitAnim();
+            this.spawnSparks(tr.pos, 14);
+            this.audio.playTrapSnap(tr.pos);
+            this.setHint('Armadilha disparada! O assassino ficou preso por alguns segundos!', 3.2);
+            this.pushHud(true);
+          }
         }
       }
 
@@ -2908,6 +3443,20 @@ export class SanatoriumEngine {
         );
         if (distBreaker < 2.2 && !this.powerOn) {
           nextPrompt = 'Religar Disjuntor';
+        }
+
+        if (!nextPrompt) {
+          for (const t of this.turnstiles) {
+            if (t.state !== 'locked') continue;
+            const d = Math.min(
+              Math.hypot(this.playerPos.x - t.pos.x, this.playerPos.z - t.pos.z),
+              Math.hypot(this.playerPos.x - t.armCenter.x, this.playerPos.z - t.armCenter.z),
+            );
+            if (d < 2.05) {
+              nextPrompt = this.hasKey ? 'Passar Chave na Catraca' : 'Forçar Catraca';
+              break;
+            }
+          }
         }
 
         if (!nextPrompt) {
@@ -3015,8 +3564,12 @@ export class SanatoriumEngine {
         }
       }
 
-      // Update Intelligent Killer AI
-      this.updateCreature(dt);
+      // Update Intelligent Killer AI only when enabled
+      if (this.settings.enemyEnabled) {
+        this.updateCreature(dt);
+      } else {
+        this.creatureSpeed = 0;
+      }
 
       // Escape check (requires Key + Power)
       if (this.hasKey && this.powerOn) {
@@ -3033,9 +3586,14 @@ export class SanatoriumEngine {
         }
       }
     } else if (this.phase === 'dead' || this.phase === 'escaped') {
-      // Keep killer & survivor post-strike animations settling smoothly instead of freezing
-      this.updateKillerAnimation(dt, 0);
-      this.updatePlayerAnimation(dt, 0, false);
+      // Keep killer post-strike animations settling smoothly instead of freezing
+      if (this.settings.enemyEnabled) {
+        this.updateKillerAnimation(dt, 0);
+      }
+    } else {
+      // Title screen: sync initial camera yaw/pitch
+      this.yaw = this.targetYaw;
+      this.pitch = this.targetPitch;
     }
 
     // Smooth Breaker Lever animation
@@ -3045,137 +3603,177 @@ export class SanatoriumEngine {
       this.breakerRig.leverPivot.rotation.x = THREE.MathUtils.lerp(0.65, -0.65, this.leverProgress);
     }
 
-    // Smooth Eye/Shoulder Height + Door Peek lean
-    const thirdPersonActive = this.isThirdPersonViewActive();
-    const targetEye = this.crouching && !this.activeLocker ? (thirdPersonActive ? 1.02 : 1.04) : (thirdPersonActive ? 1.46 : 1.62);
-    this.eyeHeight = THREE.MathUtils.damp(this.eyeHeight, targetEye, 12, dt);
+    // Smooth 1st-Person Eye Height + Door Peek lean
+    const targetEye = this.crouching && !this.activeLocker ? 1.04 : 1.62;
+    this.eyeHeight = THREE.MathUtils.damp(this.eyeHeight, targetEye, 14, dt);
     const peekLean = this.peekingDoor ? 0.14 : 0;
 
-    // Update playable 3rd-person survivor position, over-the-shoulder orientation & animations
-    this.playerRig.group.visible = thirdPersonActive;
-    if (thirdPersonActive) {
-      let desiredBodyYaw = this.yaw;
-      if (isSprinting && moveSpeed > 0.55) {
-        desiredBodyYaw = Math.atan2(-this.velX, -this.velZ);
-      }
-      let yawDelta = desiredBodyYaw - this.playerBodyYaw;
-      while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
-      while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
-      this.playerBodyYaw += yawDelta * (1 - Math.exp(-(isSprinting ? 11 : 15) * dt));
-
-      this.playerRig.group.position.set(this.playerPos.x, 0, this.playerPos.z);
-      this.playerRig.group.rotation.y = this.playerBodyYaw;
-      this.playerRig.flashlightLensMat.emissiveIntensity = this.flashlightOn ? 2.2 : 0.04;
-      if (this.phase === 'playing' || this.phase === 'title') {
-        this.updatePlayerAnimation(dt, moveSpeed, isSprinting);
-      }
-    }
-
-    // Camera position: Resident Evil over-the-shoulder 3rd person OR 1st person
     const bobScale = this.crouching ? 0.45 : 1.0;
-    const bobY = moveSpeed > 0.1 ? Math.sin(this.walkPhase) * (isSprinting ? 0.048 : 0.028 * bobScale) : Math.sin(this.clockElapsed * 1.5) * 0.008;
-    const bobX = moveSpeed > 0.1 ? Math.cos(this.walkPhase * 0.5) * 0.02 * bobScale : 0;
+    const bobY = moveSpeed > 0.1 ? Math.sin(this.walkPhase) * (isSprinting ? 0.044 : 0.024 * bobScale) : Math.sin(this.clockElapsed * 1.5) * 0.006;
+    const bobX = moveSpeed > 0.1 ? Math.cos(this.walkPhase * 0.5) * 0.018 * bobScale : 0;
     const sinY = Math.sin(this.yaw);
     const cosY = Math.cos(this.yaw);
 
-    if (thirdPersonActive) {
-      // Camera right vector = (cosY, 0, -sinY); back vector along pitch = (sinY*cosP, -sinP, cosY*cosP)
-      const cosP = Math.cos(this.pitch);
-      const sinP = Math.sin(this.pitch);
-      const rightX = cosY;
-      const rightZ = -sinY;
-      const backX = sinY * cosP;
-      const backY = -sinP;
-      const backZ = cosY * cosP;
+    const dutchTilt =
+      Math.sin(this.clockElapsed * 1.35) * 0.032 * this.threatLevel +
+      (this.activeLocker ? (this.lockerPanic / 100) * 0.045 : 0);
 
-      const isPortrait = this.camera.aspect < 0.85;
-      const targetRightOffset = isPortrait ? 0.2 : 0.36;
+    const targetExhaustion = this.staminaExhausted
+      ? 1.0
+      : Math.max(0, (35 - this.runStamina) / 35) * 0.45;
+    this.exhaustionVisual = THREE.MathUtils.damp(this.exhaustionVisual, targetExhaustion, 5.5, dt);
+    const breathHeave =
+      this.exhaustionVisual > 0.05
+        ? Math.sin(this.clockElapsed * 6.5) * 0.008 * this.exhaustionVisual
+        : 0;
 
-      // Clamp right-shoulder offset safely against adjacent walls & closed doors
-      let safeRight = targetRightOffset;
-      for (let rStep = targetRightOffset; rStep >= 0.04; rStep -= 0.08) {
-        if (!isWallAtWorld(this.playerPos.x + rightX * rStep, this.playerPos.z + rightZ * rStep, 0.2, this.closedDoorBoxes, this.level.rows)) {
-          safeRight = rStep;
-          break;
-        }
-        safeRight = 0;
-      }
-      this.camRightSmooth = THREE.MathUtils.damp(this.camRightSmooth, safeRight, 18, dt);
-
-      const pivotX = this.playerPos.x + rightX * this.camRightSmooth + bobX * 0.4;
-      const pivotY = this.eyeHeight + bobY * 0.5;
-      const pivotZ = this.playerPos.z + rightZ * this.camRightSmooth;
-
-      const portraitExtraDist = isPortrait ? 0.42 : 0;
-      const desiredDist = (this.phase === 'dead'
-        ? 1.95
-        : this.crouching
-        ? 1.24
-        : isSprinting
-        ? 1.66
-        : (this.flashlightOn || this.cameraOn)
-        ? 1.32
-        : 1.48) + portraitExtraDist;
-
-      // Ray-march 14 steps from shoulder pivot to desired camera pos to prevent wall/ceiling clipping
-      let maxClearDist = desiredDist;
-      const samples = 14;
-      for (let i = 1; i <= samples; i++) {
-        const d = (i / samples) * desiredDist;
-        const cx = pivotX + backX * d;
-        const cy = pivotY + backY * d;
-        const cz = pivotZ + backZ * d;
-        if (
-          cy < 0.28 ||
-          cy > WALL_HEIGHT - 0.2 ||
-          isWallAtWorld(cx, cz, 0.22, this.closedDoorBoxes, this.level.rows)
-        ) {
-          maxClearDist = Math.max(0.22, ((i - 1) / samples) * desiredDist - 0.08);
-          break;
+    const isFoundFootage = this.settings.graphicsMode === 'foundfootage';
+    if (isFoundFootage) {
+      this.focusBlur = THREE.MathUtils.damp(this.focusBlur, 0, 5.2, dt);
+      this.handheldRollSway = THREE.MathUtils.damp(this.handheldRollSway, 0, 7.5, dt);
+      if (this.phase === 'playing') {
+        this.focusTimer -= dt;
+        if (this.focusTimer <= 0) {
+          this.focusTimer = 3.6 + Math.random() * 4.4;
+          this.focusBlur = Math.max(this.focusBlur, 0.34);
         }
       }
-
-      const distDamp = maxClearDist < this.camDistSmooth ? 28 : 9;
-      this.camDistSmooth = THREE.MathUtils.damp(this.camDistSmooth, maxClearDist, distDamp, dt);
-
-      const dutchTilt =
-        Math.sin(this.clockElapsed * 1.35) * 0.032 * this.threatLevel +
-        (this.activeLocker ? (this.lockerPanic / 100) * 0.045 : 0);
-
-      this.camera.position.set(
-        pivotX + backX * this.camDistSmooth,
-        THREE.MathUtils.clamp(pivotY + backY * this.camDistSmooth, 0.28, WALL_HEIGHT - 0.18),
-        pivotZ + backZ * this.camDistSmooth,
-      );
-      this.camera.rotation.set(
-        this.pitch,
-        this.yaw,
-        (moveSpeed > 0.1 ? Math.cos(this.walkPhase * 0.5) * 0.005 : 0) + dutchTilt,
-      );
     } else {
-      const dutchTilt =
-        Math.sin(this.clockElapsed * 1.35) * 0.032 * this.threatLevel +
-        (this.activeLocker ? (this.lockerPanic / 100) * 0.045 : 0);
-
-      this.camera.position.set(
-        this.playerPos.x + bobX - sinY * peekLean,
-        this.eyeHeight + bobY,
-        this.playerPos.z - cosY * peekLean,
-      );
-      this.camera.rotation.set(
-        this.pitch,
-        this.yaw,
-        (moveSpeed > 0.1 ? Math.cos(this.walkPhase * 0.5) * 0.01 : 0) + dutchTilt,
-      );
+      this.focusBlur = 0;
+      this.handheldRollSway = 0;
     }
 
+    const hhMotionMul = isFoundFootage ? (moveSpeed > 0.1 ? (isSprinting ? 1.35 : 1.15) : 0.72) : 0;
+    const hhPitch = isFoundFootage
+      ? (Math.sin(this.clockElapsed * 1.17) * 0.0042 + Math.sin(this.clockElapsed * 2.63) * 0.0021) * hhMotionMul
+      : 0;
+    const hhYaw = isFoundFootage
+      ? (Math.cos(this.clockElapsed * 0.94) * 0.0038 + Math.sin(this.clockElapsed * 2.11) * 0.0018) * hhMotionMul
+      : 0;
+    const hhRoll = isFoundFootage
+      ? (Math.sin(this.clockElapsed * 1.43) * 0.0062) * hhMotionMul + this.handheldRollSway
+      : 0;
+
+    this.camera.position.set(
+      this.playerPos.x + bobX - sinY * peekLean,
+      this.eyeHeight + bobY,
+      this.playerPos.z - cosY * peekLean,
+    );
+    this.camera.rotation.set(
+      this.pitch + breathHeave + hhPitch,
+      this.yaw + hhYaw,
+      (moveSpeed > 0.1 ? Math.cos(this.walkPhase * 0.5) * 0.009 : 0) + dutchTilt + hhRoll,
+    );
+
     const portraitFovBoost = this.camera.aspect < 0.85 ? 8 : 0;
-    const targetFov = thirdPersonActive
-      ? (isSprinting ? 65 : this.cameraOn ? 63 : 60) + portraitFovBoost
-      : (isSprinting ? 72 : this.peekingDoor ? 60 : this.cameraOn ? 71 : 68);
+    const baseFov = isFoundFootage ? 68 : 70;
+    const targetFov =
+      (isSprinting ? baseFov + 8 : this.peekingDoor ? 60 : this.cameraOn ? baseFov + 2 : baseFov) +
+      portraitFovBoost;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 10, dt);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 12, dt);
       this.camera.updateProjectionMatrix();
+    }
+
+    // Animate 1st-person visible tactical flashlight attached to camera
+    this.vmSwayX = THREE.MathUtils.damp(this.vmSwayX, 0, 14, dt);
+    this.vmSwayY = THREE.MathUtils.damp(this.vmSwayY, 0, 14, dt);
+    this.vmSprintTilt = THREE.MathUtils.damp(this.vmSprintTilt, isSprinting ? 1 : 0, 11, dt);
+    if (this.vmToggleKick > 0) {
+      this.vmToggleKick = Math.max(0, this.vmToggleKick - dt * 6.5);
+    }
+
+    if (this.viewmodelFlashlight) {
+      const showVm = !this.activeLocker && this.phase !== 'dead';
+      this.viewmodelFlashlight.group.visible = showVm;
+      if (showVm) {
+        const portraitShiftX = this.camera.aspect < 0.85 ? -0.055 : 0;
+        const crouchLift = this.crouching ? -0.015 : 0;
+        const vmBobX = moveSpeed > 0.1 ? Math.cos(this.walkPhase * 0.5) * 0.013 * bobScale : 0;
+        const vmBobY = moveSpeed > 0.1 ? Math.abs(Math.sin(this.walkPhase)) * -0.012 * bobScale : Math.sin(this.clockElapsed * 1.6) * 0.003;
+        const kickZ = Math.sin(this.vmToggleKick * Math.PI) * 0.025;
+
+        this.viewmodelFlashlight.group.position.set(
+          0.20 + portraitShiftX + vmBobX - this.vmSwayX - this.vmSprintTilt * 0.035,
+          -0.185 + crouchLift + vmBobY + this.vmSwayY - this.vmSprintTilt * 0.045,
+          -0.33 + kickZ + this.vmSprintTilt * 0.02,
+        );
+        this.viewmodelFlashlight.group.rotation.set(
+          -this.vmSprintTilt * 0.34 - Math.sin(this.vmToggleKick * Math.PI) * 0.08,
+          0.08 + this.vmSprintTilt * 0.22 - this.vmSwayX * 1.8,
+          this.vmSwayX * 1.4,
+        );
+      }
+    }
+
+    // Animate unlocked/broken turnstile tripod arms
+    for (let i = 0; i < this.turnstiles.length; i++) {
+      const t = this.turnstiles[i];
+      if (t.state === 'unlocked' && t.animProgress < 1) {
+        t.animProgress = Math.min(1, t.animProgress + dt * 3.8);
+        t.rig.hubPivot.rotation.x = t.animProgress * ((Math.PI * 2) / 3);
+      } else if (t.state === 'broken' && t.animProgress < 1) {
+        t.animProgress = Math.min(1, t.animProgress + dt * 5.2);
+        t.rig.hubPivot.rotation.z = -1.05 * t.animProgress;
+      }
+    }
+
+    // Animate dense creeping mist across tunnel mouths, tracks, central island platform & concourse
+    for (let i = 0; i < this.tunnelMistWisps.length; i++) {
+      const w = this.tunnelMistWisps[i];
+      const drift = (this.clockElapsed * w.speed + w.phase) % 1;
+      const fadeScale = Math.sin(drift * Math.PI);
+      if (w.baseYaw === 0) {
+        w.mesh.position.set(
+          w.baseX + w.dirX * (drift - 0.5) * w.driftRange,
+          w.baseY + Math.sin(this.clockElapsed * 0.65 + w.phase * 6.283) * 0.06,
+          w.baseZ + Math.cos(this.clockElapsed * 0.52 + w.phase * 6.283) * 0.28,
+        );
+        w.mesh.rotation.z = this.clockElapsed * 0.08 * w.dirX + w.phase * 3.14;
+        w.mesh.scale.set(w.scaleX * (0.9 + fadeScale * 0.35), w.scaleY * (0.9 + fadeScale * 0.3), 1);
+      } else {
+        w.mesh.position.set(
+          w.baseX + w.dirX * (drift * w.driftRange),
+          w.baseY - (1 - fadeScale) * 0.18,
+          w.baseZ + Math.sin(this.clockElapsed * 0.85 + w.phase * 6.283) * 0.26,
+        );
+        w.mesh.rotation.y = w.baseYaw + Math.sin(this.clockElapsed * 0.4 + w.phase * 6.283) * 0.14;
+        w.mesh.scale.set(w.scaleX * (0.75 + drift * 0.72), w.scaleY * (0.4 + fadeScale * 0.85), 1);
+      }
+    }
+
+    // Animate leaking steam valve plumes along station pipes + spatial steam hiss audio
+    for (let i = 0; i < this.pipeSteamPlumes.length; i++) {
+      const sp = this.pipeSteamPlumes[i];
+      const tSteam = (this.clockElapsed * sp.speed + sp.phase) % 1;
+      const puff = Math.sin(tSteam * Math.PI);
+      sp.mesh.position.set(
+        sp.originX + sp.dirX * (tSteam * 1.15),
+        sp.originY + tSteam * 0.48,
+        sp.originZ + sp.dirZ * (tSteam * 1.15),
+      );
+      const sScale = 0.38 + tSteam * 1.15;
+      sp.mesh.scale.set(sScale, sScale * (0.7 + puff * 0.4), 1);
+    }
+
+    if (this.phase === 'playing' && this.pendingPipePositions.length > 0) {
+      this.pipeSteamSoundTimer -= dt;
+      if (this.pipeSteamSoundTimer <= 0) {
+        this.pipeSteamSoundTimer = 2.6 + Math.random() * 2.4;
+        let nearestPipe: THREE.Vector3 | null = null;
+        let nearestDistSq = 169; // 13m audible radius
+        for (let i = 0; i < this.pendingPipePositions.length; i++) {
+          const pp = this.pendingPipePositions[i];
+          const dSq = this.playerPos.distanceToSquared(pp);
+          if (dSq < nearestDistSq) {
+            nearestDistSq = dSq;
+            nearestPipe = pp;
+          }
+        }
+        if (nearestPipe) {
+          this.audio.playPipeSteamHiss(nearestPipe);
+        }
+      }
     }
 
     // Dynamic Player-Reactive Flashlight & Environmental Lighting
@@ -3191,54 +3789,38 @@ export class SanatoriumEngine {
       }
     }
 
-    // Decay active Manga SFX Popups
-    let hasActivePopups = false;
-    for (let i = 0; i < this.sfxPopupPool.length; i++) {
-      const sp = this.sfxPopupPool[i];
-      if (sp.life > 0) {
-        sp.life = Math.max(0, sp.life - dt);
-        sp.worldPos.y += dt * 0.35;
-        if (sp.life > 0) hasActivePopups = true;
-      }
-    }
-
-    // Subtle organic drift on corridor dust motes & low-lying creeping floor mist
-    if (this.dustPoints) {
-      this.dustPoints.position.y = Math.sin(this.clockElapsed * 0.55) * 0.08;
-      this.dustPoints.position.x = Math.cos(this.clockElapsed * 0.35) * 0.05;
-    }
-    if (this.mistPoints) {
-      this.mistPoints.position.x = Math.sin(this.clockElapsed * 0.22) * 0.35;
-      this.mistPoints.position.z = Math.cos(this.clockElapsed * 0.18) * 0.35;
-      this.mistPoints.position.y = Math.sin(this.clockElapsed * 0.48) * 0.04;
-    }
-
-    // Update dither shader uniforms & reactive palette
+    // Update realistic horror post-process shader uniforms (Sonar Lens + Found Footage / PS1 / PS2 modes)
     if (this.ditherPass) {
+      this.ditherPass.uniforms.uCamcorder.value = this.cameraOn ? 1.0 : 0.0;
+      this.ditherPass.uniforms.uPixelScale.value = this.settings.pixelScale;
+      this.ditherPass.uniforms.uGraphicsMode.value = this.getShaderGraphicsMode();
+      this.ditherPass.uniforms.uFilmGrain.value = this.settings.filmGrain ? 1.0 : 0.0;
+      this.ditherPass.uniforms.uFocusBlur.value = isFoundFootage ? this.focusBlur : 0.0;
       this.ditherPass.uniforms.uDamagePulse.value = this.damagePulse;
       this.ditherPass.uniforms.uMuzzleBoost.value = this.flashInvert * 0.85;
       this.ditherPass.uniforms.uSonarWave.value = this.sonarWave;
-      this.ditherPass.uniforms.uSonarPulse.value = this.sonarThreatPulse;
-      this.ditherPass.uniforms.uSonarProximity.value = this.cameraOn ? this.sonarProximity : 0;
+      this.ditherPass.uniforms.uSonarPulse.value = this.settings.enemyEnabled ? this.sonarThreatPulse : 0;
+      this.ditherPass.uniforms.uSonarProximity.value =
+        this.settings.enemyEnabled && this.cameraOn ? this.sonarProximity : 0;
       this.ditherPass.uniforms.uFlashInvert.value = this.flashInvert;
       this.ditherPass.uniforms.uThreat.value = this.threatLevel;
+      this.ditherPass.uniforms.uExhaustion.value = this.exhaustionVisual;
       this.ditherPass.uniforms.uTime.value = this.clockElapsed;
-      this.syncPaletteUniforms();
     }
 
     // Sync 3D Spatial Audio Listener & Sources
     this.audio.updateListenerAndSpatial(
       this.camera,
       this.creaturePos,
-      true,
-      this.creatureBrain === 'chase',
-      this.creatureSpeed > 0.15 && this.phase === 'playing',
+      this.settings.enemyEnabled,
+      this.settings.enemyEnabled && this.creatureBrain === 'chase',
+      this.settings.enemyEnabled && this.creatureSpeed > 0.15 && this.phase === 'playing',
       this.lampIntensities,
       this.hp,
       this.clockElapsed,
     );
 
-    const hudInterval = hasActivePopups || (this.cameraOn && this.sonarThreatPulse > 0.02) ? 0.055 : 0.1;
+    const hudInterval = this.cameraOn && this.sonarThreatPulse > 0.02 ? 0.055 : 0.1;
     if (this.clockElapsed - this.lastHudPush > hudInterval) {
       this.camera.updateMatrixWorld();
       this.pushHud(false);
@@ -3246,9 +3828,9 @@ export class SanatoriumEngine {
   }
 
   private updateDynamicLighting(dt: number, moveSpeed: number, isSprinting: boolean): void {
-    const creatureDist = this.playerPos.distanceTo(this.creaturePos);
+    const creatureDist = this.settings.enemyEnabled ? this.playerPos.distanceTo(this.creaturePos) : 999;
     const proxThreat = THREE.MathUtils.clamp(1 - creatureDist / 10.5, 0, 1);
-    const chaseThreat = this.creatureBrain === 'chase' ? 0.42 : 0;
+    const chaseThreat = this.settings.enemyEnabled && this.creatureBrain === 'chase' ? 0.42 : 0;
     const panicThreat = this.activeLocker ? (this.lockerPanic / 100) * 0.5 : 0;
     const blackoutThreat = this.blackoutTimer > 0 ? 0.28 : 0;
     const targetThreat = THREE.MathUtils.clamp(
@@ -3262,9 +3844,9 @@ export class SanatoriumEngine {
       this.blackoutTimer = Math.max(0, this.blackoutTimer - dt);
     }
 
-    // Dynamic suffocating fog density (thickens during blackouts & when hunted)
+    // Deep subterranean tunnel fog density (darkness makes flashlight essential!)
     if (this.fogExp) {
-      const targetFog = 0.145 + this.threatLevel * 0.04 + (this.blackoutTimer > 0 ? 0.035 : 0) - (this.cameraOn ? 0.025 : 0);
+      const targetFog = 0.148 + this.threatLevel * 0.032 + (this.blackoutTimer > 0 ? 0.032 : 0) - (this.cameraOn ? 0.024 : 0);
       this.fogExp.density = THREE.MathUtils.damp(this.fogExp.density, targetFog, 4.0, dt);
     }
 
@@ -3272,31 +3854,17 @@ export class SanatoriumEngine {
     _targetPos.copy(this.camera.position).addScaledVector(_v1, 12.0);
     const tremor = this.threatLevel > 0.3 ? (this.threatLevel - 0.3) * 0.09 : 0;
     _targetPos.y +=
-      Math.sin(this.walkPhase) * (moveSpeed > 0.1 ? 0.14 : 0.02) +
+      Math.sin(this.walkPhase) * (moveSpeed > 0.1 ? 0.12 : 0.015) +
       Math.sin(this.clockElapsed * 23.0) * tremor;
     _targetPos.x +=
-      Math.cos(this.walkPhase * 0.5) * (moveSpeed > 0.1 ? 0.12 : 0.01) +
+      Math.cos(this.walkPhase * 0.5) * (moveSpeed > 0.1 ? 0.1 : 0.01) +
       Math.cos(this.clockElapsed * 19.0) * tremor;
 
-    if (this.isThirdPersonViewActive()) {
-      const sinB = Math.sin(this.yaw);
-      const cosB = Math.cos(this.yaw);
-      this.flashlight.position.set(
-        this.playerPos.x - sinB * 0.44 + cosB * 0.14,
-        this.crouching ? 0.88 : 1.38,
-        this.playerPos.z - cosB * 0.44 - sinB * 0.14,
-      );
-      this.irFloodLight.position.set(
-        this.playerPos.x - sinB * 0.35,
-        this.crouching ? 0.96 : 1.48,
-        this.playerPos.z - cosB * 0.35,
-      );
-    } else {
-      this.flashlight.position.copy(this.camera.position).addScaledVector(_v1, 0.25);
-      this.flashlight.position.y -= 0.12;
-      this.irFloodLight.position.copy(this.camera.position).addScaledVector(_v1, 0.15);
-    }
-    this.flashlightTarget.position.lerp(_targetPos, 1 - Math.exp(-16 * dt));
+    // Position spotlight right in front of the handheld 1st-person flashlight bezel
+    this.flashlight.position.copy(this.camera.position).addScaledVector(_v1, 0.36);
+    this.flashlight.position.y -= 0.12;
+    this.irFloodLight.position.copy(this.camera.position).addScaledVector(_v1, 0.16);
+    this.flashlightTarget.position.lerp(_targetPos, 1 - Math.exp(-26 * dt));
 
     // Align subtle volumetric flashlight beam cone with actual spotlight target
     this.flashlightBeamCone.visible = this.flashlightOn && !this.activeLocker;
@@ -3307,7 +3875,7 @@ export class SanatoriumEngine {
       this.flashlightBeamCone.rotateY(Math.PI);
     }
 
-    // Visual proximity interference when killer is near (replaces audio cue!)
+    // Visual proximity interference when killer is near
     let flicker = 1.0;
     const anyGearActive = this.flashlightOn || this.cameraOn;
     if (anyGearActive) {
@@ -3318,7 +3886,7 @@ export class SanatoriumEngine {
           flicker = 0.16 + Math.random() * 0.44;
         }
       } else if (isSprinting) {
-        flicker = 0.88 + Math.sin(this.walkPhase * 2.0) * 0.12;
+        flicker = 0.9 + Math.sin(this.walkPhase * 2.0) * 0.1;
       } else if (this.battery <= 25) {
         const lowPulse = Math.sin(this.clockElapsed * 19.0) * Math.sin(this.clockElapsed * 31.0);
         if (lowPulse > 0.62) flicker = 0.35 + Math.random() * 0.38;
@@ -3331,44 +3899,38 @@ export class SanatoriumEngine {
 
     if (this.flashlightBeamCone.visible) {
       const coneMat = this.flashlightBeamCone.material as THREE.MeshBasicMaterial;
-      coneMat.opacity = 0.085 * flicker * Math.min(1.3, this.settings.lightBoost);
+      coneMat.opacity = 0.075 * flicker * Math.min(1.3, this.settings.lightBoost);
     }
 
     const boost = this.settings.lightBoost;
-    this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, 0.014 * boost, 4.5, dt);
-    this.dirKeyLight.intensity = THREE.MathUtils.damp(this.dirKeyLight.intensity, 0.004 * boost, 4.5, dt);
-    this.scene.environmentIntensity = THREE.MathUtils.damp(this.scene.environmentIntensity, 0.014, 4.5, dt);
+    this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, 0.018 * boost, 4.5, dt);
+    this.dirKeyLight.intensity = THREE.MathUtils.damp(this.dirKeyLight.intensity, 0.006 * boost, 4.5, dt);
+    this.scene.environmentIntensity = THREE.MathUtils.damp(this.scene.environmentIntensity, 0.025 * boost, 4.5, dt);
 
-    const flashTarget = this.flashlightOn ? 22.0 * flicker * boost : 0.0;
-    this.flashlight.intensity = THREE.MathUtils.damp(this.flashlight.intensity, flashTarget, 22, dt);
-
-    const irTarget = this.cameraOn ? 14.2 * flicker * boost : 0.0;
-    this.irFloodLight.intensity = THREE.MathUtils.damp(this.irFloodLight.intensity, irTarget, 22, dt);
-
-    if (this.isThirdPersonViewActive()) {
-      // Place subtle bounce/rim light slightly behind & beside the survivor so their silhouette and jacket stay legible
-      const sinB = Math.sin(this.yaw);
-      const cosB = Math.cos(this.yaw);
-      this.flashlightBounce.position.set(
-        this.playerPos.x + sinB * 0.52 + cosB * 0.18,
-        this.crouching ? 1.15 : 1.62,
-        this.playerPos.z + cosB * 0.52 - sinB * 0.18,
-      );
-      this.flashlightBounce.intensity = this.flashlightOn
-        ? 1.15 * flicker * boost
-        : this.cameraOn
-        ? 1.3 * flicker * boost
-        : 0.36 * boost;
+    // When flashlight is turned OFF, extinguish both spotlight and close bounce immediately to true ZERO
+    if (this.flashlightOn) {
+      this.flashlight.intensity = 38.0 * flicker * boost;
     } else {
-      this.flashlightBounce.position.copy(this.camera.position);
-      this.flashlightBounce.intensity = this.flashlightOn
-        ? 0.48 * flicker * boost
-        : this.cameraOn
-        ? 0.72 * flicker * boost
-        : 0.04 * boost;
+      this.flashlight.intensity = 0;
     }
 
-    // Broken-ballast flickering corridor ceiling lamps (dramatic chiaroscuro & killer/blackout dropouts)
+    const irTarget = this.cameraOn ? 20.0 * flicker * boost : 0.0;
+    this.irFloodLight.intensity = this.cameraOn ? THREE.MathUtils.damp(this.irFloodLight.intensity, irTarget, 26, dt) : 0;
+
+    this.flashlightBounce.position.copy(this.camera.position);
+    this.flashlightBounce.intensity = this.flashlightOn
+      ? 0.18 * flicker * boost
+      : this.cameraOn
+      ? 0.28 * flicker * boost
+      : 0;
+
+    if (this.viewmodelFlashlight) {
+      this.viewmodelFlashlight.lensMat.emissiveIntensity = this.flashlightOn ? 2.4 * flicker : 0;
+      this.viewmodelFlashlight.lensMat.color.setHex(this.flashlightOn ? 0xfef4dc : 0x14181e);
+      this.viewmodelFlashlight.ringMat.emissiveIntensity = this.flashlightOn ? 0.95 : 0.08;
+    }
+
+    // Broken-ballast flickering station fluorescent tubes (dramatic chiaroscuro & blackout dropouts)
     for (let i = 0; i < this.lamps.length; i++) {
       const lamp = this.lamps[i];
       if (this.blackoutTimer > 0) {
@@ -3398,7 +3960,9 @@ export class SanatoriumEngine {
       const wave = Math.sin(t * 2.3) * Math.sin(t * 7.7) * Math.sin(t * 17.3);
       const deepDrop = Math.sin(t * 0.61) * Math.sin(t * 1.93) > 0.78;
       const buzzDrop = deepDrop ? 0.03 : wave > 0.46 ? 0.12 : 0.76 + Math.sin(t * 3.1) * 0.22;
-      const mobProx = Math.max(0, 1 - lamp.pos.distanceTo(this.creaturePos) / 8.5);
+      const mobProx = this.settings.enemyEnabled
+        ? Math.max(0, 1 - lamp.pos.distanceTo(this.creaturePos) / 8.5)
+        : 0;
       const killerStrobe = mobProx > 0.25 && Math.sin(t * 34.0) > 0.2 ? 0.08 : 1.0;
       const postBurstCap = lamp.bursted ? 0.28 : 1.0;
       const finalRatio = THREE.MathUtils.clamp(
@@ -3408,7 +3972,7 @@ export class SanatoriumEngine {
       );
       lamp.currentIntensity = lamp.baseIntensity * finalRatio * boost;
       lamp.vLight.intensity = lamp.currentIntensity;
-      lamp.bulbMat.emissiveIntensity = 1.85 * finalRatio;
+      lamp.bulbMat.emissiveIntensity = 2.1 * finalRatio;
       this.lampIntensities[i] = finalRatio;
     }
 
@@ -3422,13 +3986,13 @@ export class SanatoriumEngine {
       }
       const pulse = 0.62 + 0.38 * Math.sin(this.clockElapsed * 2.4 + em.phase);
       const blackoutBoost = this.blackoutTimer > 0 ? 1.45 : 1.0;
-      em.vLight.intensity = 1.15 * pulse * blackoutBoost * boost;
-      em.rig.lensMat.emissiveIntensity = 1.65 * pulse * blackoutBoost;
+      em.vLight.intensity = 2.1 * pulse * blackoutBoost * boost;
+      em.rig.lensMat.emissiveIntensity = 1.9 * pulse * blackoutBoost;
     }
 
     for (let i = 0; i < this.moonSpills.length; i++) {
       const ms = this.moonSpills[i];
-      ms.intensity = this.playerPos.distanceToSquared(ms.pos) < 324 ? 0.65 * boost : 0;
+      ms.intensity = this.playerPos.distanceToSquared(ms.pos) < 324 ? 1.45 * boost : 0;
     }
 
     this.exitVLight.color = this.hasKey && this.powerOn ? 0x6bff8b : 0xff3b30;
@@ -3439,6 +4003,39 @@ export class SanatoriumEngine {
     this.keyVLight.intensity = !this.hasKey ? 1.15 * boost : 0;
     this.breakerVLight.color = this.powerOn ? 0x5eff82 : 0xff3b30;
     this.breakerVLight.intensity = (this.powerOn ? 1.55 : 1.0 + Math.sin(this.clockElapsed * 4.2) * 0.4) * boost;
+
+    // Flickering emergency SAÍDA signs at Exit Gate & approach corridor
+    const exitReady = this.hasKey && this.powerOn;
+    const exitSignHex = exitReady ? 0x5eff82 : 0xff4c3b;
+    const exitSputter =
+      this.blackoutTimer > 0
+        ? 0.06
+        : exitReady
+        ? 1.9 + Math.sin(this.clockElapsed * 3.1) * 0.18
+        : Math.sin(this.clockElapsed * 14.0) * Math.sin(this.clockElapsed * 23.0) > 0.52
+        ? 0.14
+        : 1.75;
+    if (this.exitDoorRig) {
+      this.exitDoorRig.signMat.emissive.setHex(exitSignHex);
+      this.exitDoorRig.signMat.emissiveIntensity = exitSputter * boost;
+      this.exitDoorRig.beaconMat.color.setHex(exitReady ? 0x5eff82 : 0xff3b30);
+      this.exitDoorRig.beaconMat.emissive.setHex(exitReady ? 0x5eff82 : 0xff3b30);
+      this.exitDoorRig.beaconMat.emissiveIntensity = (exitReady ? 2.1 : 1.1 + exitSputter * 0.45) * boost;
+    }
+    for (let i = 0; i < this.exitSigns.length; i++) {
+      const es = this.exitSigns[i];
+      const st = this.clockElapsed + es.seed;
+      const signFlicker =
+        this.blackoutTimer > 0
+          ? 0.08
+          : exitReady
+          ? 1.85
+          : Math.sin(st * 11.7) * Math.sin(st * 29.3) > 0.58
+          ? 0.1
+          : 1.65;
+      es.rig.signMat.emissive.setHex(exitSignHex);
+      es.rig.signMat.emissiveIntensity = signFlicker * boost;
+    }
 
     // Allocate the 8 highest-contribution virtual lights to fixed PointLight pool (zero allocations)
     for (let s = 0; s < SanatoriumEngine.POINT_LIGHT_POOL_SIZE; s++) {
@@ -3490,7 +4087,6 @@ export class SanatoriumEngine {
         lamp.bursted = true;
         lamp.burstTimer = 6.5;
         this.spawnSparks(lamp.pos, 14);
-        this.spawnSfxPopup('ZAP!', lamp.pos, 1.0, true);
         this.audio.playLampBurst(lamp.pos);
       }
     }
@@ -3499,16 +4095,15 @@ export class SanatoriumEngine {
       this.doorSlamTriggered[0] = true;
       _v1.set(12 * CELL_SIZE, 1.5, 5.5 * CELL_SIZE);
       this.audio.playDoorSlam(_v1);
-      this.spawnSfxPopup('BOOM!', _v1, 1.15, true);
     }
     if (!this.doorSlamTriggered[1] && this.playerPos.z > 9.0 * CELL_SIZE) {
       this.doorSlamTriggered[1] = true;
       _v1.set(8.5 * CELL_SIZE, 1.5, 11.5 * CELL_SIZE);
       this.audio.playDoorSlam(_v1);
-      this.spawnSfxPopup('BOOM!', _v1, 1.15, true);
     }
 
     if (
+      this.settings.enemyEnabled &&
       !this.corridorShadowTriggered &&
       Math.hypot(
         this.playerPos.x - this.corridorSilhouetteBasePos.x,
@@ -3588,102 +4183,6 @@ export class SanatoriumEngine {
 
     actions.walk.setEffectiveTimeScale(Math.max(0.85, speed / 1.18));
     actions.run.setEffectiveTimeScale(Math.max(0.85, speed / 2.32));
-
-    mixer.update(dt);
-  }
-
-  private isThirdPersonViewActive(): boolean {
-    return this.settings.thirdPerson && !this.activeLocker && !this.peekingDoor;
-  }
-
-  private triggerPlayerHitAnim(): void {
-    const actions = this.playerRig.actions;
-    if (!this.playerRig.loaded || !actions || this.playerRig.deathPlayed) return;
-    const action = actions.hit;
-    action.reset();
-    action.setEffectiveWeight(1);
-    action.fadeIn(0.06);
-    action.play();
-    this.playerRig.activeOneShot = 'hit';
-  }
-
-  private triggerPlayerDeathAnim(): void {
-    const actions = this.playerRig.actions;
-    if (!this.playerRig.loaded || !actions || this.playerRig.deathPlayed) return;
-    this.playerRig.deathPlayed = true;
-    this.playerRig.activeOneShot = 'death';
-    actions.hit.stop();
-    const action = actions.death;
-    action.reset();
-    action.setEffectiveWeight(1);
-    action.fadeIn(0.1);
-    action.play();
-  }
-
-  private updatePlayerAnimation(dt: number, speed: number, isSprinting: boolean): void {
-    const { mixer, actions, loaded } = this.playerRig;
-    if (!loaded || !mixer || !actions) return;
-
-    let targetIdle = 0;
-    let targetWalk = 0;
-    let targetRun = 0;
-    let targetCrouch = 0;
-    let targetPistol = 0;
-    let targetPistolBack = 0;
-
-    let crouchScale = 1.0;
-    let pistolScale = 1.0;
-    let pistolBackScale = 1.0;
-    let walkScale = 1.0;
-    let runScale = 1.0;
-
-    if (this.crouching) {
-      targetCrouch = 1;
-      crouchScale = speed > 0.12 ? Math.max(0.95, speed / 0.75) : 0.12;
-    } else if (isSprinting && speed > 1.72) {
-      targetRun = 1;
-      runScale = Math.max(0.9, speed / 2.45);
-    } else if (speed > 0.08) {
-      const fwdX = -Math.sin(this.yaw);
-      const fwdZ = -Math.cos(this.yaw);
-      const fwdDot = (this.velX * fwdX + this.velZ * fwdZ) / speed;
-      if (fwdDot < -0.22) {
-        targetPistolBack = 1;
-        pistolBackScale = Math.max(0.85, speed / 1.35);
-      } else if (this.flashlightOn || this.cameraOn || Math.abs(fwdDot) < 0.88) {
-        targetPistol = 1;
-        pistolScale = Math.max(0.85, speed / 1.4);
-      } else {
-        targetWalk = 1;
-        walkScale = Math.max(0.85, speed / 1.4);
-      }
-    } else {
-      targetIdle = 1;
-    }
-
-    const dampFactor = 11;
-    this.playerWeightIdle = THREE.MathUtils.damp(this.playerWeightIdle, targetIdle, dampFactor, dt);
-    this.playerWeightWalk = THREE.MathUtils.damp(this.playerWeightWalk, targetWalk, dampFactor, dt);
-    this.playerWeightRun = THREE.MathUtils.damp(this.playerWeightRun, targetRun, dampFactor, dt);
-    this.playerWeightCrouch = THREE.MathUtils.damp(this.playerWeightCrouch, targetCrouch, dampFactor, dt);
-    this.playerWeightPistol = THREE.MathUtils.damp(this.playerWeightPistol, targetPistol, dampFactor, dt);
-    this.playerWeightPistolBack = THREE.MathUtils.damp(this.playerWeightPistolBack, targetPistolBack, dampFactor, dt);
-
-    const oneShotSuppress = this.playerRig.activeOneShot === 'death' ? 0 : this.playerRig.activeOneShot ? 0.2 : 1.0;
-    this.playerLocoScale = THREE.MathUtils.damp(this.playerLocoScale, oneShotSuppress, 14, dt);
-
-    actions.idle.setEffectiveWeight(this.playerWeightIdle * this.playerLocoScale);
-    actions.walk.setEffectiveWeight(this.playerWeightWalk * this.playerLocoScale);
-    actions.run.setEffectiveWeight(this.playerWeightRun * this.playerLocoScale);
-    actions.crouchWalk.setEffectiveWeight(this.playerWeightCrouch * this.playerLocoScale);
-    actions.pistolWalk.setEffectiveWeight(this.playerWeightPistol * this.playerLocoScale);
-    actions.pistolWalkBack.setEffectiveWeight(this.playerWeightPistolBack * this.playerLocoScale);
-
-    actions.walk.setEffectiveTimeScale(walkScale);
-    actions.run.setEffectiveTimeScale(runScale);
-    actions.crouchWalk.setEffectiveTimeScale(crouchScale);
-    actions.pistolWalk.setEffectiveTimeScale(pistolScale);
-    actions.pistolWalkBack.setEffectiveTimeScale(pistolBackScale);
 
     mixer.update(dt);
   }
@@ -3892,8 +4391,6 @@ export class SanatoriumEngine {
         this.killerDoorTarget.poundFlash = 1.0;
         this.triggerKillerAttackAnim();
         this.audio.playDoorPound(this.killerDoorTarget.pos);
-        _v1.copy(this.killerDoorTarget.pos).setY(1.65);
-        this.spawnSfxPopup('THUD!', _v1, 0.9, false);
       }
       if (this.killerDoorBashTimer <= 0) {
         this.triggerKillerAttackAnim();
@@ -3901,8 +4398,6 @@ export class SanatoriumEngine {
         this.killerDoorTarget.open = true;
         this.syncClosedDoorBoxes();
         this.audio.playDoorSlam(this.killerDoorTarget.pos);
-        _v1.copy(this.killerDoorTarget.pos).setY(1.65);
-        this.spawnSfxPopup('BOOM!', _v1, 1.15, true);
         this.killerDoorTarget = null;
       }
     } else if (this.killerBarricadeTarget && this.killerBarricadeTarget.state === 'tipped') {
@@ -4023,8 +4518,11 @@ export class SanatoriumEngine {
             if (!shouldStopForAttack) {
               const vx = Math.sin(moveAngle) * speed * dt;
               const vz = Math.cos(moveAngle) * speed * dt;
+              const checkObs = this.killerStuckTimer < 0.6;
               const blockedX =
                 isWallAtWorld(this.creaturePos.x + vx, this.creaturePos.z, 0.36, this.closedDoorBoxes, this.level.rows) ||
+                (checkObs && this.hitsSolidObstacle(this.creaturePos.x + vx, this.creaturePos.z, 0.3)) ||
+                this.hitsLockedTurnstile(this.creaturePos.x + vx, this.creaturePos.z, 0.32) ||
                 this.hitsUprightBarricade(this.creaturePos.x + vx, this.creaturePos.z, 0.36) ||
                 this.hitsTippedBarricade(this.creaturePos.x + vx, this.creaturePos.z, 0.36);
               if (!blockedX) {
@@ -4032,6 +4530,8 @@ export class SanatoriumEngine {
               }
               const blockedZ =
                 isWallAtWorld(this.creaturePos.x, this.creaturePos.z + vz, 0.36, this.closedDoorBoxes, this.level.rows) ||
+                (checkObs && this.hitsSolidObstacle(this.creaturePos.x, this.creaturePos.z + vz, 0.3)) ||
+                this.hitsLockedTurnstile(this.creaturePos.x, this.creaturePos.z + vz, 0.32) ||
                 this.hitsUprightBarricade(this.creaturePos.x, this.creaturePos.z + vz, 0.36) ||
                 this.hitsTippedBarricade(this.creaturePos.x, this.creaturePos.z + vz, 0.36);
               if (!blockedZ) {
@@ -4102,10 +4602,7 @@ export class SanatoriumEngine {
             this.phase = 'dead';
             this.interactPrompt = null;
             this.clearKeys();
-            this.triggerPlayerDeathAnim();
             document.exitPointerLock?.();
-          } else {
-            this.triggerPlayerHitAnim();
           }
           this.pushHud(true);
         }
@@ -4166,45 +4663,27 @@ export class SanatoriumEngine {
   }
 
   private pushHud(force: boolean): void {
-    const hasActivePopups = this.sfxPopupPool.some((p) => p.life > 0);
-    const minDelta = hasActivePopups ? 0.055 : 0.09;
+    const minDelta =
+      (this.cameraOn && this.sonarThreatPulse > 0.02) || this.isSprintingNow || this.runStamina < 99
+        ? 0.075
+        : 0.15;
     if (!force && this.clockElapsed - this.lastHudPush < minDelta) return;
     this.lastHudPush = this.clockElapsed;
 
-    const sfxPopups: SfxPopupSnapshot[] = [];
-    for (let i = 0; i < this.sfxPopupPool.length; i++) {
-      const sp = this.sfxPopupPool[i];
-      if (sp.life <= 0) continue;
-      _projVec.copy(sp.worldPos).project(this.camera);
-      if (_projVec.z >= 1 || _projVec.z < -1) continue;
-      const sx = (_projVec.x * 0.5 + 0.5) * 100;
-      const sy = (-_projVec.y * 0.5 + 0.5) * 100;
-      if (sx < 6 || sx > 94 || sy < 8 || sy > 90) continue;
-      sfxPopups.push({
-        id: sp.id,
-        text: sp.text,
-        screenX: sx,
-        screenY: sy,
-        opacity: Math.min(1, sp.life / Math.min(0.35, sp.maxLife)),
-        accent: sp.accent,
-        tiltDeg: sp.tiltDeg,
-      });
-    }
-
     const objective =
       this.phase === 'escaped'
-        ? 'Você escapou da Plataforma Submersa Blackwood.'
+        ? 'Você escapou da Estação de Metrô Blackwood!'
         : this.phase === 'dead'
-        ? 'Você foi engolido pelo Setor Abissal.'
+        ? 'Você caiu nos túneis da Estação Blackwood.'
         : this.activeLocker
         ? 'Escondido no armário — segure [Espaço] se o pânico subir.'
         : !this.hasKey && !this.powerOn
-        ? 'Plataforma submersa: pegue a Chave e ligue o Disjuntor para abrir a Escotilha.'
+        ? 'Estação abandonada: pegue a Chave na Bilheteria e religue o Disjuntor na Subestação.'
         : !this.hasKey
-        ? 'Falta pegar a Chave da Escotilha de Saída.'
+        ? 'Falta pegar a Chave da Saída na Bilheteria.'
         : !this.powerOn
-        ? 'Falta religar o Disjuntor Principal.'
-        : 'Chave e Energia OK — corra até a Escotilha de Saída!';
+        ? 'Falta religar o Disjuntor Principal na Subestação.'
+        : 'Chave e Energia OK — corra até o Portão de Saída!';
 
     this.onHudUpdate({
       hp: Math.ceil(this.hp),
@@ -4231,7 +4710,6 @@ export class SanatoriumEngine {
       doorLocked: Boolean(this.nearestClosedDoor?.locked),
       peekingDoor: Boolean(this.peekingDoor),
       interactPrompt: this.interactPrompt,
-      thirdPerson: this.settings.thirdPerson,
       waterLevelCm: Math.round(this.waterLevel * 100),
       flashCharges: this.flashCharges,
       maxFlashCharges: SanatoriumEngine.MAX_FLASH_CHARGES,
@@ -4240,7 +4718,9 @@ export class SanatoriumEngine {
       radioSignal: this.radioSignal,
       sonarPulse: this.sonarThreatPulse,
       sonarProximity: this.cameraOn ? this.sonarProximity : 0,
-      sfxPopups,
+      runStamina: Math.round(this.runStamina),
+      isSprinting: this.isSprintingNow,
+      staminaExhausted: this.staminaExhausted,
     });
   }
 
@@ -4253,14 +4733,9 @@ export class SanatoriumEngine {
 
     this.audio.dispose();
     this.textures.dispose();
-    this.blueNoiseTex?.dispose();
     this.composer?.dispose();
 
-    this.playerRig?.mixer?.stopAllAction();
     this.creatureRig?.mixer?.stopAllAction();
-    if (this.playerRig) {
-      for (const m of this.playerRig.materials) m.dispose();
-    }
     if (this.creatureRig) {
       for (const m of this.creatureRig.materials) m.dispose();
     }

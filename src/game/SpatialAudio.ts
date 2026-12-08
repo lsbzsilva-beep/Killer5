@@ -31,6 +31,15 @@ export class SpatialHorrorAudio {
   private genPos: THREE.Vector3 | null = null;
   private genGain: GainNode | null = null;
 
+  // MiniDV Camcorder Mic EQ & Tape Hiss/Motor bed (Found Footage mode)
+  private camcorderMode = false;
+  private micHighPass: BiquadFilterNode | null = null;
+  private micPresence: BiquadFilterNode | null = null;
+  private micLowPass: BiquadFilterNode | null = null;
+  private tapeHissGain: GainNode | null = null;
+  private tapeHissSrc: AudioBufferSourceNode | null = null;
+  private tapeMotorOsc: OscillatorNode | null = null;
+
   private _forward = new THREE.Vector3();
   private _up = new THREE.Vector3();
 
@@ -59,7 +68,31 @@ export class SpatialHorrorAudio {
 
     const master = ctx.createGain();
     master.gain.value = this.enabled ? 0.85 : 0.0;
-    master.connect(ctx.destination);
+
+    // Switchable MiniDV Camcorder Microphone EQ Bus (muffled electret mic in Found Footage mode)
+    const micHp = ctx.createBiquadFilter();
+    micHp.type = 'highpass';
+    micHp.frequency.value = this.camcorderMode ? 165 : 20;
+
+    const micPeak = ctx.createBiquadFilter();
+    micPeak.type = 'peaking';
+    micPeak.frequency.value = 1450;
+    micPeak.Q.value = 1.1;
+    micPeak.gain.value = this.camcorderMode ? 2.6 : 0;
+
+    const micLp = ctx.createBiquadFilter();
+    micLp.type = 'lowpass';
+    micLp.frequency.value = this.camcorderMode ? 4100 : 19500;
+    micLp.Q.value = 0.7;
+
+    master.connect(micHp);
+    micHp.connect(micPeak);
+    micPeak.connect(micLp);
+    micLp.connect(ctx.destination);
+
+    this.micHighPass = micHp;
+    this.micPresence = micPeak;
+    this.micLowPass = micLp;
     this.masterGain = master;
 
     // Shared 2-second filtered noise buffer
@@ -73,6 +106,35 @@ export class SpatialHorrorAudio {
       data[i] = last * 2.4;
     }
     this.noiseBuffer = buf;
+
+    // Continuous subtle MiniDV tape transport hiss & motor hum (only audible in Found Footage mode)
+    const hissGain = ctx.createGain();
+    hissGain.gain.value = this.camcorderMode ? 0.022 : 0.0;
+
+    const hissSrc = ctx.createBufferSource();
+    hissSrc.buffer = buf;
+    hissSrc.loop = true;
+    const hissBp = ctx.createBiquadFilter();
+    hissBp.type = 'bandpass';
+    hissBp.frequency.value = 2850;
+    hissBp.Q.value = 0.85;
+    hissSrc.connect(hissBp);
+    hissBp.connect(hissGain);
+
+    const motorOsc = ctx.createOscillator();
+    motorOsc.type = 'triangle';
+    motorOsc.frequency.value = 112;
+    const motorGain = ctx.createGain();
+    motorGain.gain.value = 0.09;
+    motorOsc.connect(motorGain);
+    motorGain.connect(hissGain);
+
+    hissGain.connect(master);
+    hissSrc.start();
+    motorOsc.start();
+    this.tapeHissGain = hissGain;
+    this.tapeHissSrc = hissSrc;
+    this.tapeMotorOsc = motorOsc;
 
     // 1. Deep submerged hull pressure drone (36 Hz + 38.2 Hz slow beating resonance)
     const droneOsc = ctx.createOscillator();
@@ -1159,6 +1221,169 @@ export class SpatialHorrorAudio {
     src.stop(now + 0.3);
   }
 
+  public playTurnstileBeep(pos: THREE.Vector3, accepted: boolean): void {
+    if (!this.ctx) return;
+    const panner = this.createSpatialPanner(pos, 14, 'equalpower');
+    if (!panner) return;
+    const now = this.ctx.currentTime;
+
+    const chirp = (offset: number, freq: number, dur: number) => {
+      const osc = this.ctx!.createOscillator();
+      osc.type = accepted ? 'sine' : 'square';
+      osc.frequency.setValueAtTime(freq, now + offset);
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.001, now + offset);
+      g.gain.linearRampToValueAtTime(0.16, now + offset + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + dur);
+      osc.connect(g);
+      g.connect(panner);
+      osc.start(now + offset);
+      osc.stop(now + offset + dur + 0.01);
+    };
+
+    if (accepted) {
+      chirp(0, 1480, 0.08);
+      chirp(0.09, 1980, 0.14);
+    } else {
+      chirp(0, 320, 0.1);
+      chirp(0.12, 240, 0.12);
+    }
+
+    setTimeout(() => panner.disconnect(), 360);
+  }
+
+  public playTurnstileBreak(pos: THREE.Vector3): void {
+    if (!this.ctx || !this.noiseBuffer) return;
+    const panner = this.createSpatialPanner(pos, 22);
+    if (!panner) return;
+    const now = this.ctx.currentTime;
+
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(72, now + 0.22);
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(0.36, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(og);
+    og.connect(panner);
+    osc.start(now);
+    osc.stop(now + 0.26);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1150;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.38, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    src.connect(bp);
+    bp.connect(ng);
+    ng.connect(panner);
+    src.start(now);
+    src.stop(now + 0.28);
+
+    setTimeout(() => panner.disconnect(), 400);
+  }
+
+  public playRunExhaustedBreath(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+
+    const pulse = (offset: number, startFreq: number, endFreq: number, dur: number, vol: number) => {
+      const src = this.ctx!.createBufferSource();
+      src.buffer = this.noiseBuffer!;
+      const bp = this.ctx!.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(startFreq, now + offset);
+      bp.frequency.linearRampToValueAtTime(endFreq, now + offset + dur);
+      bp.Q.value = 1.65;
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.001, now + offset);
+      g.gain.linearRampToValueAtTime(vol, now + offset + dur * 0.28);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + dur);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain!);
+      src.start(now + offset, Math.random() * 0.35);
+      src.stop(now + offset + dur + 0.02);
+    };
+
+    // Heavy ragged exhale then strained inhale
+    pulse(0, 520, 310, 0.34, 0.26);
+    pulse(0.38, 690, 980, 0.25, 0.19);
+  }
+
+  public playPipeSteamHiss(pos: THREE.Vector3): void {
+    if (!this.ctx || !this.noiseBuffer) return;
+    const panner = this.createSpatialPanner(pos, 14, 'equalpower');
+    if (!panner) return;
+    const now = this.ctx.currentTime;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(2200, now);
+    hp.frequency.exponentialRampToValueAtTime(1150, now + 0.55);
+    hp.Q.value = 1.1;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.14, now + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
+
+    src.connect(hp);
+    hp.connect(g);
+    g.connect(panner);
+    src.start(now, Math.random() * 0.25);
+    src.stop(now + 0.62);
+
+    setTimeout(() => panner.disconnect(), 700);
+  }
+
+  public setCamcorderMode(on: boolean): void {
+    this.camcorderMode = on;
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.micHighPass?.frequency.setTargetAtTime(on ? 165 : 20, now, 0.08);
+    this.micPresence?.gain.setTargetAtTime(on ? 2.6 : 0, now, 0.08);
+    this.micLowPass?.frequency.setTargetAtTime(on ? 4100 : 19500, now, 0.08);
+    this.tapeHissGain?.gain.setTargetAtTime(on ? 0.022 : 0.0, now, 0.12);
+  }
+
+  public playCamcorderRecClick(isStart = true): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+
+    // Mechanical plastic REC switch snap
+    const clickOsc = this.ctx.createOscillator();
+    clickOsc.type = 'square';
+    clickOsc.frequency.setValueAtTime(1750, now);
+    clickOsc.frequency.exponentialRampToValueAtTime(420, now + 0.026);
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.14, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+    clickOsc.connect(cg);
+    cg.connect(this.masterGain);
+    clickOsc.start(now);
+    clickOsc.stop(now + 0.036);
+
+    // Subtle MiniDV camcorder status chime
+    const beep = this.ctx.createOscillator();
+    beep.type = 'sine';
+    beep.frequency.setValueAtTime(isStart ? 1560 : 980, now + 0.045);
+    const bg = this.ctx.createGain();
+    bg.gain.setValueAtTime(0.001, now + 0.045);
+    bg.gain.linearRampToValueAtTime(0.065, now + 0.055);
+    bg.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    beep.connect(bg);
+    bg.connect(this.masterGain);
+    beep.start(now + 0.045);
+    beep.stop(now + 0.14);
+  }
+
   public dispose(): void {
     for (const n of this.lampNodes) {
       try {
@@ -1169,6 +1394,14 @@ export class SpatialHorrorAudio {
       n.panner.disconnect();
     }
     this.lampNodes = [];
+    try {
+      this.tapeHissSrc?.stop();
+      this.tapeMotorOsc?.stop();
+    } catch {
+      // already stopped
+    }
+    this.tapeHissSrc = null;
+    this.tapeMotorOsc = null;
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

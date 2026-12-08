@@ -1,25 +1,29 @@
 export const MAP_ROWS = [
-  '1111111111111111',
-  '1000100000100001',
-  '1000001110001101',
-  '1000100000100001',
-  '1101110110111011',
-  '1000000010000001',
-  '1011101011101101',
-  '1000100000001001',
-  '1000001110111001',
-  '1000100000000001',
-  '1101110110110111',
-  '1000000010000001',
-  '1111111111111111',
+  '1111111111111111111111',
+  '1000010000000010000001',
+  '1000000000000000000001',
+  '1000010000000010000001',
+  '1101111101111111101111',
+  '1000000000000000000001',
+  '1000010000000000000001',
+  '1000000000000000000001',
+  '1000000000000000000001',
+  '1000000000000000000001',
+  '1000010000000000000001',
+  '1101111110111111101111',
+  '1000010000000010000001',
+  '1000000000000000000001',
+  '1000010000000010000001',
+  '1000010000000010000001',
+  '1111111111111111111111',
 ] as const;
 
-export const MAP_WIDTH = 16;
-export const MAP_HEIGHT = 13;
+export const MAP_WIDTH = 22;
+export const MAP_HEIGHT = 17;
 export const CELL_SIZE = 2.4;
 export const WALL_HEIGHT = 3.1;
 
-export const LEVEL_STORAGE_KEY = 'blackwood_custom_level_v1';
+export const LEVEL_STORAGE_KEY = 'blackwood_subway_level_v3';
 
 export interface DoorPlacement {
   id: string;
@@ -31,21 +35,50 @@ export interface DoorPlacement {
 }
 
 export const DOOR_PLACEMENTS: DoorPlacement[] = [
-  { id: 'door-start-e', gridX: 4, gridZ: 2, axis: 'ew', label: 'Comporta (Cabine 01)' },
-  { id: 'door-start-s', gridX: 2, gridZ: 4, axis: 'ns', label: 'Comporta (Cabine 01)' },
-  { id: 'door-ward-w', gridX: 10, gridZ: 2, axis: 'ew', label: 'Comporta (Casa de Bombas)' },
-  { id: 'door-ward-s', gridX: 13, gridZ: 4, axis: 'ns', label: 'Comporta (Casa de Bombas)' },
-  { id: 'door-arch-e', gridX: 4, gridZ: 8, axis: 'ew', label: 'Comporta (Sala do Sonar)' },
-  { id: 'door-arch-s', gridX: 2, gridZ: 10, axis: 'ns', label: 'Comporta (Sala do Sonar)' },
-  { id: 'door-south-w', gridX: 9, gridZ: 10, axis: 'ns', label: 'Comporta (Ala Sul)' },
-  { id: 'door-south-e', gridX: 12, gridZ: 10, axis: 'ns', label: 'Comporta (Escotilha)' },
+  { id: 'door-start-e', gridX: 5, gridZ: 2, axis: 'ew', label: 'Portão (Cabine Controle)' },
+  { id: 'door-start-s', gridX: 2, gridZ: 4, axis: 'ns', label: 'Portão (Saguão Oeste)' },
+  { id: 'door-sub-w', gridX: 14, gridZ: 2, axis: 'ew', label: 'Portão (Subestação)' },
+  { id: 'door-sub-s', gridX: 17, gridZ: 4, axis: 'ns', label: 'Portão (Via 01 Norte)' },
+  { id: 'door-bill-n', gridX: 2, gridZ: 11, axis: 'ns', label: 'Portão (Bilheteria)' },
+  { id: 'door-bill-e', gridX: 5, gridZ: 13, axis: 'ew', label: 'Portão (Sala Técnica)' },
+  { id: 'door-tech-e', gridX: 14, gridZ: 13, axis: 'ew', label: 'Portão (Saguão Saída)' },
+  { id: 'door-exit-n', gridX: 17, gridZ: 11, axis: 'ns', label: 'Portão (Via 02 Leste)' },
+];
+
+export interface TrainCarPlacement {
+  id: string;
+  /** Center position in grid cell coordinates */
+  x: number;
+  z: number;
+  lengthCells: number;
+  label: string;
+}
+
+export const TRAIN_CAR_PLACEMENTS: TrainCarPlacement[] = [
+  { id: 'train-n1', x: 9.5, z: 6.5, lengthCells: 4, label: 'Vagão 401 (Via 01)' },
+  { id: 'train-n2', x: 16.5, z: 6.5, lengthCells: 4, label: 'Vagão 402 (Via 01)' },
+  { id: 'train-s1', x: 9.5, z: 10.5, lengthCells: 4, label: 'Vagão 403 (Via 02)' },
+  { id: 'train-s2', x: 16.5, z: 10.5, lengthCells: 4, label: 'Vagão 404 (Via 02)' },
 ];
 
 export interface PropPlacement {
   x: number;
   z: number;
   rotY?: number;
-  kind: 'lamp' | 'chair' | 'gurney' | 'pipe' | 'battery' | 'medkit' | 'iv' | 'cabinet' | 'window' | 'breaker';
+  kind:
+    | 'lamp'
+    | 'chair'
+    | 'gurney'
+    | 'pipe'
+    | 'battery'
+    | 'medkit'
+    | 'iv'
+    | 'cabinet'
+    | 'window'
+    | 'breaker'
+    | 'escalator'
+    | 'ticketMachine'
+    | 'routeMap';
   id: string;
 }
 
@@ -64,41 +97,78 @@ export interface FloorStainPlacement {
 }
 
 export const LAMP_PLACEMENTS: PropPlacement[] = [
-  { id: 'lamp-1', x: 2.5, z: 2.5, kind: 'lamp' },   // Quarto 01 (Sala Inicial)
-  { id: 'lamp-2', x: 7.5, z: 1.5, kind: 'lamp' },   // Corredor Norte
-  { id: 'lamp-3', x: 12.5, z: 1.5, kind: 'lamp' },  // Enfermaria Nordeste
-  { id: 'lamp-4', x: 5.5, z: 5.5, kind: 'lamp' },   // Corredor Central
-  { id: 'lamp-5', x: 2.5, z: 8.5, kind: 'lamp' },   // Sala de Arquivos
-  { id: 'lamp-6', x: 10.5, z: 9.5, kind: 'lamp' },  // Corredor Sul
-  { id: 'lamp-7', x: 13.5, z: 11.5, kind: 'lamp' }, // Corredor da Saída
+  { id: 'lamp-1', x: 2.5, z: 2.3, kind: 'lamp' },    // Cabine Controle
+  { id: 'lamp-2', x: 9.5, z: 2.2, kind: 'lamp' },    // Corredor Norte / Escada Rua
+  { id: 'lamp-3', x: 17.5, z: 2.2, kind: 'lamp' },   // Subestação Elétrica
+  { id: 'lamp-4', x: 3.0, z: 7.5, kind: 'lamp' },    // Saguão de Catracas Oeste
+  { id: 'lamp-5', x: 8.5, z: 8.5, kind: 'lamp' },    // Plataforma Central (Oeste)
+  { id: 'lamp-6', x: 14.5, z: 8.5, kind: 'lamp' },   // Plataforma Central (Centro)
+  { id: 'lamp-7', x: 19.2, z: 8.5, kind: 'lamp' },   // Plataforma Central (Leste)
+  { id: 'lamp-8', x: 2.5, z: 13.5, kind: 'lamp' },   // Bilheteria
+  { id: 'lamp-9', x: 9.5, z: 13.5, kind: 'lamp' },   // Sala Técnica Sul
+  { id: 'lamp-10', x: 18.0, z: 14.0, kind: 'lamp' }, // Saguão Saída Leste
 ];
 
 export const PROP_PLACEMENTS: PropPlacement[] = [
-  // Quarto 01 (Sala Inicial)
-  { id: 'gurney-start', x: 1.65, z: 1.9, rotY: 0, kind: 'gurney' },
-  { id: 'chair-start', x: 3.3, z: 3.3, rotY: -2.4, kind: 'chair' },
-  // Corredores e Alas
-  { id: 'chair-1', x: 5.4, z: 5.2, rotY: 0.6, kind: 'chair' },
-  { id: 'chair-2', x: 3.3, z: 9.4, rotY: -0.9, kind: 'chair' },
-  { id: 'chair-3', x: 11.4, z: 11.3, rotY: 2.3, kind: 'chair' },
-  { id: 'gurney-1', x: 13.7, z: 3.4, rotY: Math.PI / 2, kind: 'gurney' },
-  { id: 'gurney-2', x: 8.4, z: 7.5, rotY: 0.25, kind: 'gurney' },
-  { id: 'iv-1', x: 12.7, z: 3.3, rotY: 0.4, kind: 'iv' },
-  { id: 'iv-2', x: 7.7, z: 7.2, rotY: -0.5, kind: 'iv' },
-  { id: 'iv-3', x: 2.2, z: 1.6, rotY: 1.1, kind: 'iv' },
-  { id: 'cabinet-1', x: 1.5, z: 3.78, rotY: Math.PI, kind: 'cabinet' },
-  { id: 'cabinet-2', x: 7.5, z: 5.22, rotY: 0, kind: 'cabinet' },
-  { id: 'cabinet-3', x: 6.5, z: 9.78, rotY: Math.PI, kind: 'cabinet' },
-  { id: 'cabinet-key', x: 1.55, z: 8.5, rotY: Math.PI / 2, kind: 'cabinet' },
+  // Cabine de Controle (Spawn)
+  { id: 'gurney-start', x: 1.75, z: 1.75, rotY: 0, kind: 'gurney' },
+  { id: 'chair-start', x: 3.4, z: 3.3, rotY: -2.4, kind: 'chair' },
+  { id: 'map-start', x: 1.0, z: 2.8, rotY: Math.PI / 2, kind: 'routeMap' },
+
+  // Corredor Norte / Acesso Rua Interditado
+  { id: 'esc-north', x: 9.8, z: 1.0, rotY: 0, kind: 'escalator' },
+  { id: 'tkt-n1', x: 7.5, z: 1.0, rotY: 0, kind: 'ticketMachine' },
+  { id: 'tkt-n2', x: 12.2, z: 1.0, rotY: 0, kind: 'ticketMachine' },
+  { id: 'map-north', x: 11.1, z: 1.0, rotY: 0, kind: 'routeMap' },
+  { id: 'cabinet-hall', x: 13.5, z: 1.22, rotY: 0, kind: 'cabinet' },
+
+  // Subestação Elétrica (Nordeste)
+  { id: 'gurney-sub', x: 19.6, z: 2.8, rotY: Math.PI / 2, kind: 'gurney' },
+  { id: 'cabinet-sub', x: 15.8, z: 1.22, rotY: 0, kind: 'cabinet' },
+
+  // Saguão Oeste & Linha de Catracas rumo à Plataforma Central
+  { id: 'esc-west', x: 1.0, z: 6.5, rotY: Math.PI / 2, kind: 'escalator' },
+  { id: 'tkt-w1', x: 1.0, z: 8.2, rotY: Math.PI / 2, kind: 'ticketMachine' },
+  { id: 'tkt-w2', x: 1.0, z: 9.2, rotY: Math.PI / 2, kind: 'ticketMachine' },
+  { id: 'map-west', x: 1.0, z: 5.2, rotY: Math.PI / 2, kind: 'routeMap' },
+  { id: 'iv-1', x: 5.9, z: 7.55, rotY: Math.PI / 2, kind: 'iv' },
+  { id: 'iv-2', x: 5.9, z: 8.35, rotY: Math.PI / 2, kind: 'iv' },
+  { id: 'iv-3', x: 5.9, z: 9.15, rotY: Math.PI / 2, kind: 'iv' },
+  { id: 'iv-4', x: 5.9, z: 9.85, rotY: Math.PI / 2, kind: 'iv' },
+
+  // Plataforma Central em Ilha (entre Via 01 z=6 e Via 02 z=10)
+  { id: 'chair-pc1', x: 8.5, z: 8.15, rotY: Math.PI, kind: 'chair' },
+  { id: 'chair-pc2', x: 13.5, z: 8.15, rotY: Math.PI, kind: 'chair' },
+  { id: 'chair-pc3', x: 17.5, z: 8.15, rotY: Math.PI, kind: 'chair' },
+  { id: 'chair-pc4', x: 11.2, z: 8.85, rotY: 0, kind: 'chair' },
+  { id: 'chair-pc5', x: 15.5, z: 8.85, rotY: 0, kind: 'chair' },
+  { id: 'map-plat-e', x: 21.0, z: 8.5, rotY: -Math.PI / 2, kind: 'routeMap' },
+
+  // Bilheteria (Sudoeste) & Sala Técnica (Sul)
+  { id: 'cabinet-key', x: 1.35, z: 13.5, rotY: Math.PI / 2, kind: 'cabinet' },
+  { id: 'gurney-tech', x: 11.2, z: 13.5, rotY: 0.3, kind: 'gurney' },
+  { id: 'cabinet-tech', x: 7.5, z: 12.22, rotY: 0, kind: 'cabinet' },
+
+  // Saguão da Saída de Emergência (Sudeste)
+  { id: 'esc-exit', x: 16.5, z: 16.0, rotY: Math.PI, kind: 'escalator' },
+  { id: 'tkt-exit', x: 15.4, z: 16.0, rotY: Math.PI, kind: 'ticketMachine' },
+  { id: 'map-exit', x: 21.0, z: 13.8, rotY: -Math.PI / 2, kind: 'routeMap' },
+  { id: 'iv-5', x: 18.2, z: 14.5, rotY: 0, kind: 'iv' },
+  { id: 'iv-6', x: 19.7, z: 14.5, rotY: 0, kind: 'iv' },
+
+  // Tubulações industriais com vazamento de vapor
   { id: 'pipe-1', x: 1.0, z: 3.4, rotY: Math.PI / 2, kind: 'pipe' },
-  { id: 'pipe-2', x: 5.0, z: 3.5, rotY: Math.PI / 2, kind: 'pipe' },
-  { id: 'pipe-3', x: 10.5, z: 7.0, rotY: 0, kind: 'pipe' },
-  { id: 'pipe-4', x: 15.0, z: 7.5, rotY: -Math.PI / 2, kind: 'pipe' },
-  { id: 'window-1', x: 6.5, z: 1.0, rotY: 0, kind: 'window' },
-  { id: 'window-2', x: 14.0, z: 1.0, rotY: 0, kind: 'window' },
-  { id: 'window-3', x: 1.0, z: 7.5, rotY: Math.PI / 2, kind: 'window' },
-  { id: 'window-4', x: 15.0, z: 5.5, rotY: -Math.PI / 2, kind: 'window' },
-  { id: 'breaker-deco', x: 1.0, z: 5.5, rotY: Math.PI / 2, kind: 'breaker' },
+  { id: 'pipe-2', x: 21.0, z: 5.5, rotY: -Math.PI / 2, kind: 'pipe' },
+  { id: 'pipe-3', x: 13.5, z: 5.0, rotY: 0, kind: 'pipe' },
+  { id: 'pipe-4', x: 21.0, z: 9.5, rotY: -Math.PI / 2, kind: 'pipe' },
+  { id: 'pipe-5', x: 6.0, z: 14.5, rotY: Math.PI / 2, kind: 'pipe' },
+
+  // Grades de ventilação para a rua
+  { id: 'window-1', x: 6.8, z: 1.0, rotY: 0, kind: 'window' },
+  { id: 'window-2', x: 19.4, z: 1.0, rotY: 0, kind: 'window' },
+  { id: 'window-3', x: 1.0, z: 10.2, rotY: Math.PI / 2, kind: 'window' },
+  { id: 'window-4', x: 21.0, z: 12.4, rotY: -Math.PI / 2, kind: 'window' },
+  { id: 'breaker-deco', x: 5.0, z: 5.0, rotY: 0, kind: 'breaker' },
 ];
 
 export interface EmergencyLightPlacement {
@@ -109,42 +179,42 @@ export interface EmergencyLightPlacement {
 }
 
 export const EMERGENCY_LIGHT_PLACEMENTS: EmergencyLightPlacement[] = [
-  { id: 'em-start', x: 1.0, z: 2.5, rotY: Math.PI / 2 },    // Quarto 01 (luz vermelha na parede oeste)
-  { id: 'em-north', x: 7.5, z: 2.0, rotY: Math.PI },        // Corredor Norte
-  { id: 'em-center', x: 8.0, z: 5.5, rotY: -Math.PI / 2 },  // Corredor Central
-  { id: 'em-arch', x: 4.0, z: 9.5, rotY: -Math.PI / 2 },    // Sala de Arquivos
-  { id: 'em-exit', x: 15.0, z: 11.5, rotY: -Math.PI / 2 },  // Saída Sudeste
+  { id: 'em-start', x: 1.0, z: 2.0, rotY: Math.PI / 2 },
+  { id: 'em-hall', x: 10.5, z: 1.0, rotY: 0 },
+  { id: 'em-plat-n', x: 21.0, z: 5.5, rotY: -Math.PI / 2 },
+  { id: 'em-plat-c', x: 21.0, z: 7.5, rotY: -Math.PI / 2 },
+  { id: 'em-bill', x: 4.9, z: 13.5, rotY: -Math.PI / 2 },
+  { id: 'em-exit', x: 21.0, z: 15.2, rotY: -Math.PI / 2 },
 ];
 
 export const WALL_ART_PLACEMENTS: WallArtPlacement[] = [
   { x: 2.5, z: 1.0, rotY: 0, kind: 'notice' },
-  { x: 7.5, z: 1.0, rotY: 0, kind: 'graffiti' },
-  { x: 9.5, z: 2.0, rotY: Math.PI, kind: 'anatomy' },
-  { x: 15.0, z: 1.5, rotY: -Math.PI / 2, kind: 'graffiti' },
-  { x: 6.5, z: 7.0, rotY: 0, kind: 'graffiti' },
-  { x: 8.5, z: 8.0, rotY: Math.PI, kind: 'notice' },
-  { x: 12.5, z: 11.0, rotY: 0, kind: 'anatomy' },
-  { x: 11.5, z: 10.0, rotY: Math.PI, kind: 'graffiti' },
-  { x: 3.5, z: 7.0, rotY: 0, kind: 'graffiti' },
+  { x: 8.6, z: 1.0, rotY: 0, kind: 'anatomy' },
+  { x: 12.5, z: 4.0, rotY: Math.PI, kind: 'graffiti' },
+  { x: 7.0, z: 5.0, rotY: 0, kind: 'notice' },
+  { x: 15.2, z: 5.0, rotY: 0, kind: 'graffiti' },
+  { x: 3.5, z: 12.0, rotY: 0, kind: 'notice' },
+  { x: 11.5, z: 12.0, rotY: 0, kind: 'graffiti' },
+  { x: 9.5, z: 16.0, rotY: Math.PI, kind: 'anatomy' },
+  { x: 18.2, z: 16.0, rotY: Math.PI, kind: 'graffiti' },
 ];
 
 export const FLOOR_STAIN_PLACEMENTS: FloorStainPlacement[] = [
-  { x: 3.2, z: 2.2, rotY: 0.4, scale: 1.2 },
-  { x: 6.3, z: 1.6, rotY: -0.2, scale: 1.5 },
-  { x: 8.4, z: 5.8, rotY: -0.6, scale: 1.75 },
-  { x: 10.5, z: 7.4, rotY: 1.1, scale: 2.1 },
-  { x: 13.6, z: 3.9, rotY: 0.2, scale: 1.5 },
-  { x: 5.5, z: 9.5, rotY: 2.0, scale: 1.6 },
-  { x: 2.4, z: 8.7, rotY: 0.9, scale: 1.85 },
-  { x: 13.8, z: 11.4, rotY: -0.4, scale: 1.45 },
+  { x: 3.2, z: 2.4, rotY: 0.4, scale: 1.3 },
+  { x: 3.8, z: 7.8, rotY: -0.3, scale: 1.7 },
+  { x: 9.5, z: 6.5, rotY: 0.7, scale: 1.8 },
+  { x: 12.5, z: 8.5, rotY: -0.5, scale: 1.9 },
+  { x: 16.5, z: 10.5, rotY: 1.1, scale: 1.8 },
+  { x: 2.4, z: 13.5, rotY: 0.9, scale: 1.5 },
+  { x: 19.0, z: 15.0, rotY: -0.4, scale: 1.5 },
 ];
 
 export const PICKUP_PLACEMENTS: PropPlacement[] = [
-  { id: 'bat-1', x: 3.4, z: 1.5, kind: 'battery' },   // Bateria no Quarto Inicial
-  { id: 'bat-2', x: 11.5, z: 3.5, kind: 'battery' },  // Enfermaria NE
-  { id: 'bat-3', x: 6.2, z: 11.5, kind: 'battery' },  // Ala Sudoeste
-  { id: 'medkit-1', x: 14.3, z: 1.6, kind: 'medkit' },
-  { id: 'medkit-2', x: 2.2, z: 11.4, kind: 'medkit' },
+  { id: 'bat-1', x: 3.6, z: 1.6, kind: 'battery' },    // Cabine Controle
+  { id: 'bat-2', x: 9.5, z: 6.5, kind: 'battery' },    // Dentro do Vagão 401!
+  { id: 'bat-3', x: 16.5, z: 10.5, kind: 'battery' },  // Dentro do Vagão 404!
+  { id: 'medkit-1', x: 19.4, z: 1.7, kind: 'medkit' }, // Subestação
+  { id: 'medkit-2', x: 9.5, z: 10.5, kind: 'medkit' }, // Dentro do Vagão 403!
 ];
 
 export interface LockerPlacement {
@@ -155,49 +225,49 @@ export interface LockerPlacement {
 }
 
 export const LOCKER_PLACEMENTS: LockerPlacement[] = [
-  { id: 'locker-1', x: 3.5, z: 1.16, rotY: 0 },        // Quarto 01
-  { id: 'locker-2', x: 11.5, z: 1.16, rotY: 0 },       // Enfermaria NE
-  { id: 'locker-3', x: 2.5, z: 5.84, rotY: Math.PI },  // Corredor Oeste
-  { id: 'locker-4', x: 8.5, z: 7.16, rotY: 0 },        // Ala Central
-  { id: 'locker-5', x: 1.16, z: 9.2, rotY: Math.PI / 2 }, // Sala de Arquivos
-  { id: 'locker-6', x: 11.5, z: 9.16, rotY: 0 },       // Corredor Sul
+  { id: 'locker-1', x: 3.8, z: 1.16, rotY: 0 },           // Cabine Controle
+  { id: 'locker-2', x: 15.5, z: 1.16, rotY: 0 },          // Subestação
+  { id: 'locker-3', x: 3.8, z: 5.16, rotY: 0 },           // Saguão Oeste
+  { id: 'locker-4', x: 11.5, z: 8.5, rotY: Math.PI / 2 }, // Plataforma Central (Ilha)
+  { id: 'locker-5', x: 1.16, z: 14.5, rotY: Math.PI / 2 },// Bilheteria
+  { id: 'locker-6', x: 13.2, z: 15.84, rotY: Math.PI },   // Sala Técnica Sul
 ];
 
-// Chave da Saída dentro da Sala de Arquivos (Sudoeste)
+// Chave da Saída dentro da Bilheteria Oeste
 export const KEY_SPAWN = {
-  x: 2.0 * CELL_SIZE,
-  z: 8.3 * CELL_SIZE,
+  x: 2.4 * CELL_SIZE,
+  z: 13.6 * CELL_SIZE,
   y: 0.72,
 };
 
-// Disjuntor Principal dentro da Enfermaria (Nordeste)
+// Disjuntor Principal dentro da Subestação Elétrica (Nordeste)
 export const BREAKER_PANEL_POS = {
-  x: 12.5 * CELL_SIZE,
+  x: 17.5 * CELL_SIZE,
   z: 1.02 * CELL_SIZE,
   rotY: 0,
-  interactX: 12.5 * CELL_SIZE,
+  interactX: 17.5 * CELL_SIZE,
   interactZ: 1.7 * CELL_SIZE,
 };
 
-// Jogador inicia dentro do Quarto 01 (Noroeste)
+// Jogador inicia dentro da Cabine de Controle (Noroeste)
 export const PLAYER_SPAWN = {
-  x: 2.6 * CELL_SIZE,
-  z: 2.4 * CELL_SIZE,
-  yaw: -Math.PI / 2, // Olhando para Leste em direção à porta do quarto
+  x: 2.5 * CELL_SIZE,
+  z: 2.2 * CELL_SIZE,
+  yaw: -Math.PI / 2,
 };
 
-// Assassino inicia longe, no corredor Sul-Central, patrulhando à procura do jogador
+// Assassino inicia na Plataforma Central / Sala Técnica Leste
 export const CREATURE_SPAWN = {
-  x: 10.5 * CELL_SIZE,
-  z: 9.5 * CELL_SIZE,
+  x: 16.5 * CELL_SIZE,
+  z: 8.5 * CELL_SIZE,
 };
 
 export const EXIT_DOOR_CELL = {
-  x: 14.5,
-  z: 11.88,
+  x: 19.5,
+  z: 15.88,
   rotY: Math.PI,
-  triggerX: 14.35 * CELL_SIZE,
-  triggerZ: 11.45 * CELL_SIZE,
+  triggerX: 19.5 * CELL_SIZE,
+  triggerZ: 15.45 * CELL_SIZE,
 };
 
 export interface PickupItemPlacement {
@@ -207,29 +277,29 @@ export interface PickupItemPlacement {
 }
 
 export const BOTTLE_PLACEMENTS: PickupItemPlacement[] = [
-  { id: 'bottle-1', x: 2.25, z: 3.35 },  // Quarto 01 (Sala Inicial)
-  { id: 'bottle-2', x: 6.5, z: 1.45 },   // Corredor Norte
-  { id: 'bottle-3', x: 13.5, z: 1.55 },  // Enfermaria NE
-  { id: 'bottle-4', x: 5.5, z: 5.5 },    // Corredor Central
-  { id: 'bottle-5', x: 3.4, z: 7.5 },    // Sala de Arquivos
-  { id: 'bottle-6', x: 10.5, z: 11.4 },  // Corredor Sul
+  { id: 'bottle-1', x: 2.3, z: 3.3 },
+  { id: 'bottle-2', x: 8.2, z: 2.8 },
+  { id: 'bottle-3', x: 16.5, z: 6.5 }, // Dentro do Vagão 402
+  { id: 'bottle-4', x: 4.2, z: 8.5 },
+  { id: 'bottle-5', x: 3.4, z: 14.5 },
+  { id: 'bottle-6', x: 18.2, z: 13.2 },
 ];
 
 export const ALARM_PLACEMENTS: PickupItemPlacement[] = [
-  { id: 'alarm-1', x: 5.5, z: 3.5 },   // Fora do Quarto 01
-  { id: 'alarm-2', x: 11.5, z: 5.5 },  // Corredor Leste
-  { id: 'alarm-3', x: 7.5, z: 7.5 },   // Ala Central
-  { id: 'alarm-4', x: 5.5, z: 11.5 },  // Corredor Sudoeste
+  { id: 'alarm-1', x: 7.2, z: 5.4 },
+  { id: 'alarm-2', x: 10.5, z: 8.5 },
+  { id: 'alarm-3', x: 16.0, z: 8.5 },
+  { id: 'alarm-4', x: 9.5, z: 14.2 },
 ];
 
 export const GLASS_PATCH_PLACEMENTS: PickupItemPlacement[] = [
-  { id: 'glass-1', x: 5.5, z: 2.5 },   // Corredor fora do Quarto 01
-  { id: 'glass-2', x: 8.5, z: 3.5 },   // Corredor Norte-Leste
-  { id: 'glass-3', x: 13.5, z: 5.5 },  // Passagem Enfermaria-Leste
-  { id: 'glass-4', x: 5.5, z: 7.5 },   // Cruzamento Central
-  { id: 'glass-5', x: 11.5, z: 7.5 },  // Corredor Central-Leste
-  { id: 'glass-6', x: 6.5, z: 9.5 },   // Corredor Sul-Central
-  { id: 'glass-7', x: 12.5, z: 11.5 }, // Rumo à Saída
+  { id: 'glass-1', x: 6.5, z: 2.5 },
+  { id: 'glass-2', x: 4.5, z: 7.4 },
+  { id: 'glass-3', x: 9.8, z: 8.5 },
+  { id: 'glass-4', x: 14.5, z: 8.5 },
+  { id: 'glass-5', x: 13.5, z: 5.5 },
+  { id: 'glass-6', x: 8.5, z: 13.5 },
+  { id: 'glass-7', x: 18.6, z: 13.8 },
 ];
 
 export interface BarricadePlacement {
@@ -240,39 +310,40 @@ export interface BarricadePlacement {
 }
 
 export const BARRICADE_PLACEMENTS: BarricadePlacement[] = [
-  { id: 'bar-1', gridX: 6, gridZ: 4, axis: 'ns' },
-  { id: 'bar-2', gridX: 9, gridZ: 4, axis: 'ns' },
-  { id: 'bar-3', gridX: 5, gridZ: 6, axis: 'ns' },
-  { id: 'bar-4', gridX: 11, gridZ: 6, axis: 'ns' },
+  { id: 'bar-1', gridX: 8, gridZ: 4, axis: 'ns' },
+  { id: 'bar-2', gridX: 9, gridZ: 11, axis: 'ns' },
 ];
 
 export const TRAP_PLACEMENTS: PickupItemPlacement[] = [
-  { id: 'trap-1', x: 1.6, z: 3.4 },  // Quarto 01 (perto do início)
-  { id: 'trap-2', x: 9.5, z: 1.5 },  // Corredor Norte
-  { id: 'trap-3', x: 3.4, z: 5.5 },  // Corredor Oeste
-  { id: 'trap-4', x: 9.5, z: 9.5 },  // Corredor Sul
+  { id: 'trap-1', x: 1.7, z: 3.3 },
+  { id: 'trap-2', x: 12.2, z: 2.6 },
+  { id: 'trap-3', x: 12.5, z: 8.5 },
+  { id: 'trap-4', x: 10.5, z: 14.5 },
 ];
 
-// Waypoints de patrulha e busca espalhados por todas as alas e salas
 export const SEARCH_WAYPOINTS: { gx: number; gz: number }[] = [
-  { gx: 2, gz: 2 },   // Quarto 01
-  { gx: 7, gz: 1 },   // Corredor Norte
-  { gx: 12, gz: 3 },  // Enfermaria NE
-  { gx: 3, gz: 5 },   // Corredor Oeste
-  { gx: 7, gz: 5 },   // Corredor Central
-  { gx: 12, gz: 5 },  // Corredor Leste
-  { gx: 2, gz: 8 },   // Sala de Arquivos
-  { gx: 8, gz: 7 },   // Ala Central
-  { gx: 10, gz: 9 },  // Corredor Sul
-  { gx: 5, gz: 11 },  // Ala Sudoeste
-  { gx: 13, gz: 11 }, // Corredor da Saída
+  { gx: 2, gz: 2 },
+  { gx: 9, gz: 2 },
+  { gx: 17, gz: 2 },
+  { gx: 3, gz: 7 },
+  { gx: 9, gz: 6 },   // Dentro Vagão 401
+  { gx: 16, gz: 6 },  // Dentro Vagão 402
+  { gx: 8, gz: 8 },   // Plataforma Central Oeste
+  { gx: 14, gz: 8 },  // Plataforma Central Leste
+  { gx: 9, gz: 10 },  // Dentro Vagão 403
+  { gx: 16, gz: 10 }, // Dentro Vagão 404
+  { gx: 2, gz: 13 },  // Bilheteria
+  { gx: 10, gz: 13 }, // Sala Técnica
+  { gx: 18, gz: 14 }, // Saguão Saída
 ];
 
 export interface LevelConfig {
   version: number;
   name: string;
   rows: string[];
+  trackRows?: number[];
   doors: DoorPlacement[];
+  trainCars: TrainCarPlacement[];
   lamps: PropPlacement[];
   emergencyLights: EmergencyLightPlacement[];
   props: PropPlacement[];
@@ -294,10 +365,12 @@ export interface LevelConfig {
 }
 
 export const DEFAULT_LEVEL_CONFIG: LevelConfig = {
-  version: 1,
-  name: 'Plataforma Submersa Blackwood (Padrão)',
+  version: 3,
+  name: 'Estação de Metrô Blackwood (Plataforma Central)',
   rows: [...MAP_ROWS],
+  trackRows: [6, 10],
   doors: DOOR_PLACEMENTS.map((d) => ({ ...d })),
+  trainCars: TRAIN_CAR_PLACEMENTS.map((t) => ({ ...t })),
   lamps: LAMP_PLACEMENTS.map((l) => ({ ...l })),
   emergencyLights: EMERGENCY_LIGHT_PLACEMENTS.map((e) => ({ ...e })),
   props: PROP_PLACEMENTS.map((p) => ({ ...p })),
@@ -323,7 +396,9 @@ export function cloneLevelConfig(cfg: LevelConfig): LevelConfig {
     version: cfg.version,
     name: cfg.name,
     rows: [...cfg.rows],
+    trackRows: [...(cfg.trackRows ?? [6, 10])],
     doors: cfg.doors.map((d) => ({ ...d })),
+    trainCars: (cfg.trainCars ?? TRAIN_CAR_PLACEMENTS).map((t) => ({ ...t })),
     lamps: cfg.lamps.map((l) => ({ ...l })),
     emergencyLights: cfg.emergencyLights.map((e) => ({ ...e })),
     props: cfg.props.map((p) => ({ ...p })),
@@ -426,7 +501,6 @@ export function sanitizeLevelConfig(raw: unknown): LevelConfig {
     rows.push(rowStr);
   }
 
-  // Ensure at least two walkable interior cells exist
   let walkableCount = 0;
   for (let z = 1; z < height - 1; z++) {
     for (let x = 1; x < width - 1; x++) {
@@ -479,11 +553,17 @@ export function sanitizeLevelConfig(raw: unknown): LevelConfig {
   const exit = obj.exitDoorCell ?? base.exitDoorCell;
 
   return {
-    version: 1,
+    version: 3,
     name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : base.name,
     rows,
+    trackRows: Array.isArray(obj.trackRows)
+      ? obj.trackRows.filter((rz) => typeof rz === 'number' && rz >= 1 && rz < height - 1)
+      : [...(base.trackRows ?? [6, 10])],
     doors: (Array.isArray(obj.doors) ? obj.doors : base.doors).filter(
       (d) => inGrid(d.gridX, d.gridZ) && rows[d.gridZ][d.gridX] === '0',
+    ),
+    trainCars: (Array.isArray(obj.trainCars) ? obj.trainCars : base.trainCars).filter((t) =>
+      inCellCoord(t.x, t.z),
     ),
     lamps: (Array.isArray(obj.lamps) ? obj.lamps : base.lamps).filter((l) => inCellCoord(l.x, l.z)),
     emergencyLights: (Array.isArray(obj.emergencyLights) ? obj.emergencyLights : base.emergencyLights).filter((e) =>
@@ -552,6 +632,7 @@ export function exportLevelAsMapDataTs(cfg: LevelConfig): string {
     `export const MAP_WIDTH = ${w};`,
     `export const MAP_HEIGHT = ${h};`,
     `export const DOOR_PLACEMENTS = ${JSON.stringify(cfg.doors, null, 2)};`,
+    `export const TRAIN_CAR_PLACEMENTS = ${JSON.stringify(cfg.trainCars, null, 2)};`,
     `export const LAMP_PLACEMENTS = ${JSON.stringify(cfg.lamps, null, 2)};`,
     `export const EMERGENCY_LIGHT_PLACEMENTS = ${JSON.stringify(cfg.emergencyLights, null, 2)};`,
     `export const PROP_PLACEMENTS = ${JSON.stringify(cfg.props, null, 2)};`,

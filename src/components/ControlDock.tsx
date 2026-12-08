@@ -1,7 +1,6 @@
 import React from 'react';
-import { ChevronDown, ChevronUp, Volume2, VolumeX, Flashlight, Smartphone, X, Radar, Eye, Radio } from 'lucide-react';
-import { ColorDepthMode, DitherMode, DitherPalette } from '../game/DitherPostProcess';
-import { EngineSettings } from '../game/SanatoriumEngine';
+import { ChevronDown, ChevronUp, Volume2, VolumeX, Flashlight, Smartphone, X, Radar, Radio, Film, Maximize2, Minimize2, Skull, Monitor, Map } from 'lucide-react';
+import { EngineSettings, GraphicsMode } from '../game/SanatoriumEngine';
 
 interface ControlDockProps {
   collapsed: boolean;
@@ -16,6 +15,9 @@ interface ControlDockProps {
   onToggleRadio: () => void;
   showTouchOverride: boolean;
   onToggleTouchOverride: () => void;
+  isFullscreen: boolean;
+  onToggleFullscreen: () => void;
+  onOpenEditor: () => void;
   mobileLayout?: boolean;
 }
 
@@ -32,128 +34,103 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(({
   onToggleRadio,
   showTouchOverride,
   onToggleTouchOverride,
+  isFullscreen,
+  onToggleFullscreen,
+  onOpenEditor,
   mobileLayout = false,
 }) => {
-  const ditherModes: { id: DitherMode; label: string }[] = [
-    { id: 'contrast', label: 'Contraste' },
-    { id: 'blue', label: 'Blue Noise' },
-    { id: 'bayer8', label: 'Bayer 8×8' },
-    { id: 'bayer4', label: 'Bayer 4×4' },
-    { id: 'hatch', label: 'Hachura' },
-    { id: 'halftone', label: 'Meio-Tom' },
+  const pixelScales = [
+    { scale: 1, label: 'Nativa' },
+    { scale: 2, label: '2×' },
+    { scale: 3, label: '3×' },
   ];
 
-  const colorDepths: { id: ColorDepthMode; label: string }[] = [
-    { id: '1bit', label: '1-Bit' },
-    { id: '3contrast', label: '3 Destaque' },
-    { id: '5ramp', label: '5 Suave' },
-    { id: '5contrast', label: '5 Contraste' },
-    { id: '5mixed', label: '5 Mistas' },
+  const graphicModes: { id: GraphicsMode; label: string }[] = [
+    { id: 'foundfootage', label: 'Found Footage' },
+    { id: 'modern', label: 'Padrão' },
+    { id: 'ps1', label: 'PS1' },
+    { id: 'ps2', label: 'PS2' },
   ];
-
-  const palettes: { id: DitherPalette; label: string }[] = [
-    { id: 'auto', label: 'Reativa' },
-    { id: 'bone', label: 'Osso' },
-    { id: 'night', label: 'Noturna' },
-    { id: 'amber', label: 'Âmbar' },
-    { id: 'crimson', label: 'Sangue' },
-    { id: 'cobalt', label: 'Cobalto' },
-    { id: 'gameboy', label: 'Fósforo' },
-    { id: 'violet', label: 'Espectral' },
-    { id: 'rust', label: 'Ferrugem' },
-  ];
-
-  const pixelScales = [1, 2, 3, 4];
 
   const controlsContent = (
     <div className="flex flex-col gap-2">
-      {/* Row 1: Style & Pixel Scale */}
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-white/65 whitespace-nowrap">Estilo</span>
-          <div className="flex flex-wrap border border-white/25 bg-black">
-            {ditherModes.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => onUpdateSettings({ ditherMode: m.id })}
-                className={`min-h-[32px] px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
-                  settings.ditherMode === m.id
-                    ? 'bg-[#f4f4f0] text-[#050506]'
-                    : 'text-white/75 hover:text-white'
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
+      {/* Row 1: Graphic Style (Modern / PS1 / PS2), Sharpness, Film Grain & Enemy Toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="flex items-center gap-1 text-[11px] text-white/65 whitespace-nowrap">
+              <Monitor className="h-3.5 w-3.5" />
+              Estilo
+            </span>
+            <div className="flex border border-white/25 bg-black">
+              {graphicModes.map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => onUpdateSettings({ graphicsMode: mode.id })}
+                  className={`min-h-[32px] px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                    settings.graphicsMode === mode.id
+                      ? 'bg-[#f4f4f0] text-[#050506]'
+                      : 'text-white/75 hover:text-white'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-white/65 whitespace-nowrap">Nitidez</span>
+            <div className="flex border border-white/25 bg-black">
+              {pixelScales.map((item) => (
+                <button
+                  key={item.scale}
+                  type="button"
+                  onClick={() => onUpdateSettings({ pixelScale: item.scale })}
+                  className={`min-h-[32px] px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                    settings.pixelScale === item.scale
+                      ? 'bg-[#f4f4f0] text-[#050506]'
+                      : 'text-white/75 hover:text-white'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-white/65 whitespace-nowrap">Escala</span>
-          <div className="flex border border-white/25 bg-black">
-            {pixelScales.map((scale) => (
-              <button
-                key={scale}
-                type="button"
-                onClick={() => onUpdateSettings({ pixelScale: scale })}
-                className={`min-h-[32px] px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
-                  settings.pixelScale === scale
-                    ? 'bg-[#f4f4f0] text-[#050506]'
-                    : 'text-white/75 hover:text-white'
-                }`}
-              >
-                {scale}×
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+          <button
+            type="button"
+            onClick={() => onUpdateSettings({ enemyEnabled: !settings.enemyEnabled })}
+            className={`flex min-h-[32px] items-center gap-1.5 border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+              settings.enemyEnabled
+                ? 'border-[#ff4a40] bg-[#ff4a40] text-[#050506]'
+                : 'border-white/30 bg-black text-white/75'
+            }`}
+          >
+            <Skull className="h-3.5 w-3.5" />
+            <span>{settings.enemyEnabled ? 'Inimigo On' : 'Inimigo Off'}</span>
+          </button>
 
-      {/* Row 2: Color Depth & Palette */}
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-white/65 whitespace-nowrap">Cores</span>
-          <div className="flex flex-wrap border border-white/25 bg-black">
-            {colorDepths.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => onUpdateSettings({ colorDepth: c.id })}
-                className={`min-h-[32px] px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
-                  settings.colorDepth === c.id
-                    ? 'bg-[#f4f4f0] text-[#050506]'
-                    : 'text-white/75 hover:text-white'
-                }`}
-              >
-                {c.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-white/65 whitespace-nowrap">Paleta</span>
-          <div className="flex flex-wrap border border-white/25 bg-black">
-            {palettes.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => onUpdateSettings({ palette: p.id })}
-                className={`min-h-[32px] px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
-                  settings.palette === p.id
-                    ? 'bg-[#f4f4f0] text-[#050506]'
-                    : 'text-white/75 hover:text-white'
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
+          <button
+            type="button"
+            onClick={() => onUpdateSettings({ filmGrain: !settings.filmGrain })}
+            className={`flex min-h-[32px] items-center gap-1.5 border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+              settings.filmGrain
+                ? 'border-white bg-[#f4f4f0] text-[#050506]'
+                : 'border-white/30 bg-black text-white/75'
+            }`}
+          >
+            <Film className="h-3.5 w-3.5" />
+            <span>{settings.filmGrain ? 'Grão On' : 'Grão Off'}</span>
+          </button>
         </div>
       </div>
 
-      {/* Row 3: Gear Toggles, Light & Audio */}
+      {/* Row 2: Gear Toggles, Light, Audio & Fullscreen */}
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -210,19 +187,6 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => onUpdateSettings({ thirdPerson: !settings.thirdPerson })}
-            className={`flex min-h-[32px] items-center gap-1.5 border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
-              settings.thirdPerson
-                ? 'border-white bg-[#f4f4f0] text-[#050506]'
-                : 'border-white/30 bg-black text-white/75'
-            }`}
-          >
-            <Eye className="h-3.5 w-3.5" />
-            <span>{settings.thirdPerson ? '3ª Pessoa' : '1ª Pessoa'}</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => onUpdateSettings({ spatialAudio: !settings.spatialAudio })}
             className={`flex min-h-[32px] items-center gap-1.5 border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
               settings.spatialAudio
@@ -245,6 +209,28 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(({
           >
             <Smartphone className="h-3.5 w-3.5" />
             <span>Touch</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenEditor}
+            className="flex min-h-[32px] items-center gap-1.5 border border-white/30 bg-black px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white/75 transition-colors hover:border-white hover:text-white"
+          >
+            <Map className="h-3.5 w-3.5" />
+            <span>Editor 2D</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            className={`flex min-h-[32px] items-center gap-1.5 border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors ${
+              isFullscreen
+                ? 'border-white bg-[#f4f4f0] text-[#050506]'
+                : 'border-white/30 bg-black text-white/75'
+            }`}
+          >
+            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            <span>{isFullscreen ? 'Sair Tela Cheia' : 'Tela Cheia'}</span>
           </button>
         </div>
       </div>
